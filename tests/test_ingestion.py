@@ -1203,3 +1203,46 @@ def test_a_cancelled_job_may_have_no_start(not_app_db, run_processing_json, genp
     db_actions.ingest_run_processing(project_id, run_processing_json, not_app_db)
     db_actions.ingest_analysis(project_id, _one_job_payload(genpipes_json, "CANCELLED", None, T2), not_app_db)
     assert not_app_db.execute(select(model.Job).where(model.Job.name == "attempt")).scalar_one().start is None
+
+
+def _sample_aliases(session):
+    return {s.name: s.alias for s in session.execute(select(model.Sample)).scalars()}
+
+
+def test_sample_alias_is_a_flat_list_of_names(not_app_db, run_processing_json):
+    """A new sample used to get its alias list wrapped in another list, and [null] without alias."""
+    project_id = _new_project(not_app_db, run_processing_json)
+    data = copy.deepcopy(run_processing_json)
+    first, second = data[vb.SPECIMEN][0][vb.SAMPLE][:2]
+    first[vb.SAMPLE_ALIAS] = ["alias-1", "alias-1"]
+    second.pop(vb.SAMPLE_ALIAS, None)
+    # The same sample a second time in the payload (another readset of it)
+    again = copy.deepcopy(first)
+    for readset in again[vb.READSET]:
+        readset[vb.READSET_NAME] += "-again"
+    data[vb.SPECIMEN][0][vb.SAMPLE].append(again)
+    db_actions.ingest_run_processing(project_id, data, not_app_db)
+    aliases = _sample_aliases(not_app_db)
+    assert aliases[first[vb.SAMPLE_NAME]] == ["alias-1"]
+    assert aliases[second[vb.SAMPLE_NAME]] == []
+
+    # A later run adds a new alias, keeps the old one
+    data = copy.deepcopy(run_processing_json)
+    data[vb.RUN_NAME] += "-later"
+    sample = data[vb.SPECIMEN][0][vb.SAMPLE][0]
+    sample[vb.SAMPLE_ALIAS] = ["alias-2", "alias-1"]
+    for readset in sample[vb.READSET]:
+        readset[vb.READSET_NAME] += "-later"
+    data[vb.SPECIMEN] = [data[vb.SPECIMEN][0] | {vb.SAMPLE: [sample]}]
+    db_actions.ingest_run_processing(project_id, data, not_app_db)
+    assert _sample_aliases(not_app_db)[first[vb.SAMPLE_NAME]] == ["alias-1", "alias-2"]
+
+
+@pytest.mark.parametrize("alias", [[["nested"]], [1], [None], {"a": 1}, 5])
+def test_sample_alias_must_be_a_list_of_names(not_app_db, run_processing_json, alias):
+    project_id = _new_project(not_app_db, run_processing_json)
+    data = copy.deepcopy(run_processing_json)
+    data[vb.SPECIMEN][0][vb.SAMPLE][0][vb.SAMPLE_ALIAS] = alias
+    with pytest.raises(RequestError) as error:
+        db_actions.ingest_run_processing(project_id, data, not_app_db)
+    assert "'sample_alias' must be a list of names" in error.value.message

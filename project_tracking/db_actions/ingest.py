@@ -510,10 +510,11 @@ def ingest_run_processing(project_id: str, ingest_data: dict, session):
             session=session
             )
         for sample_json in specimen_json[vb.SAMPLE]:
-            if vb.SAMPLE_ALIAS in sample_json:
-                sample_alias = sample_json[vb.SAMPLE_ALIAS]
-            else:
-                sample_alias = None
+            sample_alias = sample_json.get(vb.SAMPLE_ALIAS)
+            if not (sample_alias is None or isinstance(sample_alias, str)
+                    or (isinstance(sample_alias, list) and all(isinstance(a, str) for a in sample_alias))):
+                raise RequestError(f"'Sample' '{sample_json[vb.SAMPLE_NAME]}': '{vb.SAMPLE_ALIAS}' must be a list of "
+                                   f"names, not {sample_alias!r}.")
             sample = Sample.from_name(
                 name=sample_json[vb.SAMPLE_NAME],
                 alias=sample_alias,

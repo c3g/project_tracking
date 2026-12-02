@@ -511,19 +511,20 @@ class Sample(BaseTable):
             cls.deleted.is_(deleted)
         ).first()
 
+        # alias: a list of names (ingest checks it), or one name; empty ones and repeats are dropped
+        aliases = [alias] if isinstance(alias, str) else list(alias or [])
         if not sample:
             # Create new sample
-            sample = cls(name=name, specimen=specimen, alias=[alias], tumour=tumour)
+            sample = cls(name=name, specimen=specimen, alias=list(dict.fromkeys(a for a in aliases if a)), tumour=tumour)
             session.add(sample)
             session.flush()
         else:
-            if alias:
+            if aliases:
                 if sample.alias is None:
                     sample.alias = []
-                for a in alias:
-                    if a not in sample.alias:
+                for a in aliases:
+                    if a and a not in sample.alias:
                         sample.alias.append(a)
-                # session.flush()
             if sample.specimen != specimen:
                 logger.error(f"sample {sample.specimen} already attatched to project {specimen.name}")
 
