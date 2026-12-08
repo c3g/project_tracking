@@ -890,6 +890,117 @@ def ingest_transfer(project_id: str, ingest_data, session, check_readset_name=Tr
     # return [operation, jobs]
     return ret
 
+
+def file_type(name):
+    """Type of a file from its name: its last extension, or the one before '.gz' with it (e.g. 'vcf.gz')."""
+    suffixes = Path(name).suffixes
+    if ".gz" in suffixes:
+        return "".join(suffixes[suffixes.index(".gz") - 1:]).replace(".", "", 1)
+    return os.path.splitext(name)[-1][1:]
+
+
+def report_analysis_file(reported, file_json, readset, job):
+    """
+    Add one file entry of an analysis payload to reported, {uri: what the payload says of the file at uri}. A file made
+    from several readsets is listed under each of them: its entries are merged, gathering its readsets and jobs.
+    """
+    entry = reported.setdefault(file_json[vb.LOCATION_URI], {
+        "name": file_json[vb.FILE_NAME], "names": set(), "md5sums": set(), "readsets": [], "jobs": [],
+        "deliverable": file_json.get(vb.FILE_DELIVERABLE, False), "file_json": file_json
+    })
+    entry["names"].add(file_json[vb.FILE_NAME])
+    if file_json.get(vb.FILE_MD5SUM):
+        entry["md5sums"].add(file_json[vb.FILE_MD5SUM])
+    for item, key in ((readset, "readsets"), (job, "jobs")):
+        if item not in entry[key]:
+            entry[key].append(item)
+
+
+def store_analysis_files(reported, session):
+    """
+    Store the files of an analysis payload (see report_analysis_file). The path (location uri) is the file's
+    identity, as on disk: one content at a time per path, two paths are two files.
+    - New path: a new file.
+    - The path's file is live and holds the same content (same md5sum, or this job is already linked to it): that file,
+      with the new readsets and jobs linked and a missing md5sum filled in.
+    - Another or unknown content: the path was written again. A new file takes the location; the old one is deprecated
+      (superseded_by) unless it keeps another live location (move_location). If the payload's jobs ended before the
+      old file's (both known), the payload is older: the file is left as is.
+    - The path's file is deprecated or deleted, with the same content and readsets: it's restored. Otherwise a new file.
+    - Same content under another name: the name is the file's metadata (deliveries and GenPipes name files apart from
+      their path), so the file is renamed, unless the payload is older.
+    Refuses the payload (nothing written) when one path is given two md5sums or two names. Returns the warnings.
+    """
+    warnings, problems = [], []
+    locations = {}
+    for uri, entry in reported.items():
+        if len(entry["md5sums"]) > 1:
+            problems.append(f"'File' '{entry['name']}' at '{uri}' has several md5sums: {', '.join(sorted(entry['md5sums']))}.")
+        if len(entry["names"]) > 1:
+            problems.append(f"'Location' '{uri}' is given several file names: {', '.join(sorted(entry['names']))}.")
+        locations[uri] = session.execute(select(Location).where(Location.uri == uri)).scalar_one_or_none()
+    if problems:
+        raise RequestError(message=problems)
+
+    for uri, entry in reported.items():
+        md5sum = next(iter(entry["md5sums"]), None)
+        location = locations[uri]
+        holder = location.file if location is not None else None
+        file = None
+        if holder is not None:
+            same_content = (
+                (md5sum is not None and holder.md5sum == md5sum)
+                or (any(job in holder.jobs for job in entry["jobs"]) and None in (md5sum, holder.md5sum))
+            )
+            live = not holder.deprecated and not holder.deleted
+            stops = [job.stop for job in entry["jobs"] if job.stop]
+            holder_stops = [job.stop for job in holder.jobs if job.stop]
+            older = bool(stops and holder_stops and max(stops) < max(holder_stops))
+            if same_content and live:
+                file = holder
+            elif same_content and set(holder.readsets) == set(entry["readsets"]):
+                holder.deprecated = holder.deleted = False
+                if {"superseded_by", "duplicate_of"} & set(holder.extra_metadata or {}):
+                    holder.extra_metadata = {k: v for k, v in holder.extra_metadata.items()
+                                             if k not in ("superseded_by", "duplicate_of")}
+                warnings.append(f"'File' {holder.id} '{holder.name}' at '{uri}' was deprecated or deleted and is "
+                                f"reported again with the same content: restored.")
+                file = holder
+            elif live:
+                if older:
+                    warnings.append(f"'File' '{holder.name}' at '{uri}': this payload's job ended before the one of "
+                                    f"'File' {holder.id} already there, so it is older: the file is left as is.")
+                    continue
+            if file is holder and holder.name != entry["name"] and not older:
+                warnings.append(f"'File' {holder.id} at '{uri}': same content, renamed '{holder.name}' to "
+                                f"'{entry['name']}'.")
+                holder.name, holder.type = entry["name"], file_type(entry["name"])
+        if file is None:
+            file = File(name=entry["name"], type=file_type(entry["name"]), md5sum=md5sum,
+                        deliverable=entry["deliverable"], readsets=list(entry["readsets"]), jobs=list(entry["jobs"]))
+            # Only when sent: assigning None stores a JSON null
+            if vb.FILE_EXTRA_METADATA in entry["file_json"]:
+                file.extra_metadata = entry["file_json"][vb.FILE_EXTRA_METADATA]
+            session.add(file)
+            session.flush()
+            if location is None:
+                location, _ = Location.from_uri(uri=uri, file=file, session=session)
+            else:
+                warnings.append(move_location(location, file))
+        if file.md5sum is None and md5sum is not None:
+            file.md5sum = md5sum
+        for key in ("readsets", "jobs"):
+            linked = getattr(file, key)
+            linked.extend(item for item in entry[key] if item not in linked)
+        if location.deleted:
+            warnings.append(f"Existing deleted location found for uri '{location.uri}', undeleting it.")
+            location.deleted = False
+        if location.deprecated:
+            warnings.append(f"Existing deprecated location found for uri '{location.uri}', undeprecating it.")
+            location.deprecated = False
+    return warnings
+
+
 def ingest_analysis(project_id: str, ingest_data, session):
     """Ingesting an analysis operation (e.g. a GenPipes run)"""
     if isinstance(ingest_data, (str, bytes)):
@@ -963,6 +1074,10 @@ def ingest_analysis(project_id: str, ingest_data, session):
     metrics_vocabulary = metric_vocabulary().get(operation.name)
     pending_metrics = {}
     unleveled_metrics = 0
+    # Files are stored once the whole payload is read (store_analysis_files): a file is reported once per readset
+    reported_files = {}
+    cached_jobs = set()
+    jobs_with_status = 0
     if not ingest_data[vb.SAMPLE]:
         raise RequestError("No 'Sample' found, this json won't be ingested.")
     for sample_json in ingest_data[vb.SAMPLE]:
@@ -1003,60 +1118,18 @@ def ingest_analysis(project_id: str, ingest_data, session):
                         start=job_start,
                         stop=job_stop,
                         operation=operation,
+                        readset=readset,
                         session=session
                     )
-                    if warning:
+                    if job.operation is not operation:
+                        cached_jobs.add(job)
+                    elif warning:
                         ret["DB_ACTION_WARNING"].append(warning)
+                    jobs_with_status += 1
                     if readset not in job.readsets:
                         job.readsets.append(readset)
-                    if vb.FILE in job_json:
-                        for file_json in job_json[vb.FILE]:
-                            suffixes = Path(file_json[vb.FILE_NAME]).suffixes
-                            file_type = os.path.splitext(file_json[vb.FILE_NAME])[-1][1:]
-                            if ".gz" in suffixes:
-                                index = suffixes.index(".gz")
-                                file_type = "".join(suffixes[index - 1:]).replace(".", "", 1)
-                            file_deliverable = file_json.get(vb.FILE_DELIVERABLE, False)
-                            # Need to have the following otherwise assigning extra_metadata to None converts null into json in the db
-                            if vb.FILE_EXTRA_METADATA in file_json:
-                                # Before adding a new file make sure an existing one doesn't exist otherwise update it
-                                file, warning = File.get_or_create(
-                                    name=file_json[vb.FILE_NAME],
-                                    md5sum=file_json.get(vb.FILE_MD5SUM, None),
-                                    type=file_type,
-                                    extra_metadata=file_json[vb.FILE_EXTRA_METADATA],
-                                    deliverable=file_deliverable,
-                                    readsets=[readset],
-                                    jobs=[job],
-                                    session=session
-                                )
-                                if warning:
-                                    ret["DB_ACTION_WARNING"].append(warning)
-                            else:
-                                # Before adding a new file make sure an existing one doesn't exist otherwise update it
-                                file, warning = File.get_or_create(
-                                    name=file_json[vb.FILE_NAME],
-                                    md5sum=file_json.get(vb.FILE_MD5SUM, None),
-                                    type=file_type,
-                                    deliverable=file_deliverable,
-                                    readsets=[readset],
-                                    jobs=[job],
-                                    session=session
-                                )
-                                if warning:
-                                    ret["DB_ACTION_WARNING"].append(warning)
-                            location, warning = Location.from_uri(uri=file_json[vb.LOCATION_URI], file=file, session=session)
-                            if warning:
-                                ret["DB_ACTION_WARNING"].append(warning)
-                            # Before adding a new location for the current File make sure an existing one doesn't exist otherwise update it
-                            if location not in file.locations:
-                                if location.deleted:
-                                    ret["DB_ACTION_WARNING"].append(f"Existing deleted location found for uri '{location.uri}', undeleting it.")
-                                    location.deleted = False
-                                if location.deprecated:
-                                    ret["DB_ACTION_WARNING"].append(f"Existing deprecated location found for uri '{location.uri}', undeprecating it.")
-                                    location.deprecated = False
-                                file.locations.append(location)
+                    for file_json in job_json.get(vb.FILE) or []:
+                        report_analysis_file(reported_files, file_json, readset, job)
                     if vb.METRIC in job_json and metrics_vocabulary is not None:
                         for metric_json in job_json[vb.METRIC]:
                             pending_metrics.setdefault((job, metric_json[vb.METRIC_NAME]), []).append((readset, metric_json))
@@ -1087,6 +1160,14 @@ def ingest_analysis(project_id: str, ingest_data, session):
                     session.add(job)
                     session.flush()
 
+    if not jobs_with_status:
+        raise RequestError("No 'Job' has a status, this json won't be ingested.")
+    if cached_jobs:
+        ret["DB_ACTION_WARNING"].append(
+            f"{len(cached_jobs)} job(s) are the same tasks (name, status, start and stop) as jobs of earlier "
+            f"operations, e.g. from a cache: those jobs are reused, ids {sorted(j.id for j in cached_jobs)[:20]}."
+        )
+    ret["DB_ACTION_WARNING"].extend(store_analysis_files(reported_files, session))
     if pending_metrics:
         ret["DB_ACTION_WARNING"].extend(store_metrics(pending_metrics, metrics_vocabulary, operation.name, session, force=force))
     if unleveled_metrics:
@@ -1104,9 +1185,6 @@ def ingest_analysis(project_id: str, ingest_data, session):
         operation.readsets.extend(readset_list_to_add)
     # operation.readsets = readset_list
     operation_id = operation.id
-    job_ids = [job.id for job in operation.jobs]
-    if not job_ids:
-        raise RequestError("No 'Job' has a status, this json won't be ingested.")
 
     try:
         session.commit()

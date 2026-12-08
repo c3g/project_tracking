@@ -290,3 +290,29 @@ def test_digest_delivery_lists_sample_metrics_once_on_the_sample(not_app_db, pro
     [sample] = [s for specimen in output["specimen"] for s in specimen["sample"]]
     assert sample["metric"] == [{"name": "total_fragments", "value": "55", "aggregate": None, "flag": "PASS"}]
     assert all(m["name"] != "total_fragments" for readset in sample["readset"] for m in readset["metric"])
+
+
+def _metric_jobs(session, name):
+    """(value, deprecated, job stop, readset count) of the metrics named name, oldest first."""
+    rows = session.execute(select(model.Metric).where(model.Metric.name == name).order_by(model.Metric.id)).scalars()
+    return [(m.value, m.deprecated, str(m.job.stop), len(m.readsets)) for m in rows]
+
+
+def test_cached_task_reported_by_a_relaunch_keeps_its_metric(not_app_db, project_id):
+    """Issue #82, dev 2026-12-02: a relaunch (new operation) re-lists a cached task with its times: same job, same row."""
+    payload = _payload("oncoanalyser", [("isofox.RT", {RT: [("total_fragments", "55")]})])
+    db_actions.ingest_analysis(project_id, copy.deepcopy(payload), not_app_db)
+    payload[vb.OPERATION_CMD_LINE] = "oncoanalyser relaunch"
+    ret = db_actions.ingest_analysis(project_id, payload, not_app_db)
+    assert not any("total_fragments" in w for w in ret["DB_ACTION_WARNING"])
+    assert _metric_jobs(not_app_db, "total_fragments") == [("55", False, "2026-11-20 10:00:00", 3)]
+
+
+def test_rerun_finding_the_same_value_is_a_new_row(not_app_db, project_id):
+    """A real rerun (new job) keeps its own row, even with the same value: each row stays on the job that found it."""
+    db_actions.ingest_analysis(project_id, _payload("oncoanalyser", [("isofox.RT", {RT: [("total_fragments", "55")]})]),
+                               not_app_db)
+    rerun = _payload("oncoanalyser", [("isofox.RT", {RT: [("total_fragments", "55")]})], stop="2026-11-22 10:00:00")
+    db_actions.ingest_analysis(project_id, rerun, not_app_db)
+    assert _metric_jobs(not_app_db, "total_fragments") == [("55", True, "2026-11-20 10:00:00", 3),
+                                                           ("55", False, "2026-11-22 10:00:00", 3)]

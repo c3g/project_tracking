@@ -1062,6 +1062,7 @@ class Job(BaseTable):
         stop=None,
         status=None,
         type=None,
+        readset=None,
         session=None,
         deprecated=False,
         deleted=False
@@ -1071,6 +1072,9 @@ class Job(BaseTable):
         place when the payload is the same attempt progressing: it was PENDING, or RUNNING with the same start. A
         PENDING or RUNNING payload for a job already further along (not a newer start) is an old one: nothing changes.
         Any other difference is a new attempt (a new job). Times fit the status (ingest.check_job_times).
+        A job of another operation with the same name, status, start and stop (both known), already linked to readset,
+        is the same task reported again (e.g. a Nextflow -resume relisting its cached tasks): that job is returned, it
+        stays under the operation that ran it.
         """
         warning = None
         if not session:
@@ -1105,6 +1109,14 @@ class Job(BaseTable):
             warning = (f"Job with id {latest.id} and name {latest.name} is already {latest.status.value}: this "
                        f"{status.value} payload is older, nothing changed.")
             return latest, warning
+
+        if readset is not None and start is not None and stop is not None:
+            cached = session.query(cls).filter(
+                *same_job[1:], cls.operation != operation, cls.start == start, cls.stop == stop, cls.status == status,
+                cls.readsets.contains(readset)
+            ).order_by(cls.id).first()
+            if cached:
+                return cached, f"Job with id {cached.id} and name {cached.name} is the same task, reused."
 
         if not job:
             # Create new job
@@ -1315,93 +1327,6 @@ class File(BaseTable):
         List of specimen ids associated with the metric through readsets and samples
         """
         return list({r.sample.specimen.id for r in self.readsets if r.sample and r.sample.specimen and (not r.sample.specimen.deprecated and not r.sample.specimen.deleted)})
-
-    @classmethod
-    def get_or_create(
-        cls,
-        name,
-        readsets,
-        jobs,
-        type=None,
-        md5sum=None,
-        deliverable=False,
-        extra_metadata=None,
-        session=None,
-        deprecated=False,
-        deleted=False
-        ):
-        """
-        Retrieve or create a file based on the provided attributes.
-
-        This method checks if a file with the given name, type, and md5sum already exists for the specified readset and job.
-        If such a file exists, it links the readset and job to the existing file.
-        A missing md5sum (stored or given) is unknown, not different: such a file matches, and a given md5sum fills
-        in a missing stored one (e.g. a payload sent again once its md5sums are known).
-        If a file with the same name but different md5sum exists, it deprecates the old file and adds a warning.
-        If no matching file is found, it creates a new file.
-
-        Args:
-            name (str): The name of the file.
-            readsets (list[Readset]): A list of readsets associated with the file.
-            jobs (list[Job]): A list of jobs associated with the file.
-            type (str, optional): The type of the file. Defaults to None.
-            md5sum (str, optional): The MD5 checksum of the file. Defaults to None.
-            deliverable (bool, optional): Indicates if the file is deliverable. Defaults to False.
-            extra_metadata (dict, optional): Additional metadata for the file. Defaults to None.
-            session (Session, optional): The database session to use. Defaults to None.
-
-        Returns:
-            tuple: A tuple containing the file instance and a warning message (if any).
-        """
-        if not session:
-            session = database.get_session()
-
-        # Assuming readsets and jobs each contain a single unique item
-        readset = readsets[0]
-        job = jobs[0]
-
-        #TODO: First check if md5 value is provided (and not None) and if yes use that instead of Job
-        # but if md5 is not provided, then check if the file exists for the job (as currently done) and readset combination
-        # otherwise a file with the same name would be wrongly associated to a different readset and job combination
-
-        # Combine checks into a single query
-        stmt = (
-            select(cls)
-            .distinct()
-            .join(cls.readsets)
-            .join(cls.jobs)
-            .where(
-                cls.name == name,
-                cls.deprecated.is_(deprecated),
-                cls.deleted.is_(deleted),
-                Job.id.in_([job.id])
-            )
-        )
-        files = session.execute(stmt).scalars().all()
-        warning = None
-        file = (
-            next((f for f in files if f.md5sum == md5sum), None)
-            or next((f for f in files if f.md5sum is None or md5sum is None), None)
-        )
-        for f in files:
-            if f is not file and f.md5sum is not None and md5sum is not None and f.md5sum != md5sum:
-                f.deprecated = True
-                warning = f"Warning: File '{name}' already exists for readset '{readset.id}' and job '{job.id}' with a different MD5 checksum (old: '{f.md5sum}', new: '{md5sum}'). Deprecating the old file."
-        if file:
-            if file.md5sum is None and md5sum is not None:
-                file.md5sum = md5sum
-            # File with the same name and md5sum exists, link to readset and job
-            if readset not in file.readsets:
-                file.readsets.append(readset)
-            if job not in file.jobs:
-                file.jobs.append(job)
-        else:
-            # Create a new file
-            file = cls(name=name, type=type, md5sum=md5sum, deliverable=deliverable, extra_metadata=extra_metadata, readsets=readsets, jobs=jobs)
-            session.add(file)
-            session.flush()
-
-        return file, warning
 
 
 class Location(BaseTable):

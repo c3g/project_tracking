@@ -880,7 +880,7 @@ stored in lowercase (surrounding spaces are dropped).
   (`pt-cli ingest run_processing|analysis --allow-missing-md5sum`). Their md5sum is stored empty and the
   warning lists them. A malformed md5sum is still refused.
 - In an analysis payload sent again for the same job, a file whose md5sum was empty gets the new one. A
-  different md5sum deprecates the old file and adds a new one, with a warning.
+  different md5sum is a new content at that path (see [Analysis files sent again](#analysis-files-sent-again)).
 
 ## Transfer and delivery destinations
 
@@ -1075,12 +1075,50 @@ newest job of the operation with that name is then:
 
 An update in place or an older payload returns a warning.
 
+A job of another operation with the same name, status, `job_start` and `job_stop` (both known), already
+linked to the readset, is the same task reported again: Nextflow's `-resume` relists the tasks it took from
+its cache, with their first times. That job is reused and stays under the operation that ran it; the new
+operation only gets the jobs it ran. One warning counts them.
+
+Don't deprecate or delete with a cascade an operation that a later launch resumed from: its cached jobs, and
+the files and metrics only they hold, are still the later launch's results, but they hang under the earlier
+operation and the cascade reaches them (the dry run lists them like any other row). Nothing records the reuse
+for now. Deprecating a whole earlier run is safe when the later launch didn't use its cache, e.g. a new pipeline
+version, or a relaunch after its results folder was removed (a blacklisted readset).
+
 An operation not in the vocabulary (e.g. `dragen` for now) stores its metrics as before, without
 a level, with one warning. `run_processing` metrics are always per readset: the vocabulary only gives
 their unit and aggregate, and an unlisted one is only warned about. `digest_delivery` lists sample and
 sample group metrics once on the sample (`metric`, with the `sample` names for a group), readset metrics
 on the readset. Override the vocabulary like the analysis one, with `METRIC_VOCABULARY`
 (`C3G_METRIC_VOCABULARY` / `C3G_METRIC_VOCABULARY_FILE`).
+
+### Analysis files sent again
+
+At `ingest_analysis`, a file is identified by its path (`location_uri`), as on disk: a path holds one content
+at a time, and two paths are two files, even with the same name (GenPipes reuses names such as
+`Aligned.sortedByCoord.out.bam` in each readset's folder). A file listed under several readsets is one file
+linked to all of them. For each path of the payload:
+
+| The file at that path | Result |
+|---|---|
+| none | a new file |
+| live, same content: same md5sum, or no md5sum on one side and this job already linked | that file: the new readsets and jobs are linked, a missing md5sum is filled in |
+| live, another or unknown content (e.g. stored without md5sum before they were required) | the path was written again: a new file takes the location, the old one is deprecated with `extra_metadata.superseded_by`, unless it keeps another live location (e.g. delivered) |
+| live, but this payload's job ended before the file's (both known) | an older payload: the file is left as it is, with a warning |
+| deprecated or deleted, same content and same readsets | restored (undeprecated, undeleted), with a warning |
+| deprecated or deleted, anything else | a new file |
+
+A file's name is metadata, not part of its identity: deliveries and GenPipes often name a file apart from its
+path. The same content sent under another name renames the file (and its type), with a warning, unless the
+payload is older. This is how a wrong name sent earlier is fixed: send the payload again with the right name.
+
+The payload is refused with a 400, nothing written, when it gives one path two md5sums or two names.
+
+Before 4.0.0 the file was looked up among the files of the same job only: every rerun (a new operation, so a new
+job) added a file for the same path and moved the location to it, leaving the earlier file live without location
+(issue #82). `run_processing` is unchanged: its files belong to one readset, and a run is ingested once (readset
+names are unique).
 
 ---
 
