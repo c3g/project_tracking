@@ -22,10 +22,60 @@ from ..model import (
     Metric,
     File,
     Location,
-    StateEnum
+    StateEnum,
+    readset_file,
+    readset_job,
+    readset_metric,
+    readset_operation,
     )
 
 logger = logging.getLogger(__name__)
+
+# Listing routes return at most PAGE_SIZE rows a request unless asked for another 'limit', at most MAX_PAGE_SIZE
+PAGE_SIZE, MAX_PAGE_SIZE = 50000, 100000
+
+
+def page(session, stmt, model, limit=None, after_id=None):
+    """
+    Rows of stmt with an id above after_id, by id, at most limit (PAGE_SIZE by default), and next_after_id: the
+    last row's id when more rows remain, else None. stmt must not repeat a row (no join to a list).
+    """
+    size = limit or PAGE_SIZE
+    if after_id is not None:
+        stmt = stmt.where(model.id > after_id)
+    rows = session.execute(stmt.order_by(model.id).limit(size + 1)).scalars().all()
+    if len(rows) > size:
+        return rows[:size], rows[size - 1].id
+    return rows, None
+
+
+def linked_to_project(item_column, readset_column, project_id, readset_filter=None, after_id=None):
+    """
+    Subquery of item_column (e.g. readset_file.c.file_id) for the items linked to a readset of project_id, and
+    matching readset_filter if given. A subquery rather than joins: no DISTINCT over a whole table. after_id, when
+    item_column is the id being paged: without it each page's subquery reads the link table from its first id.
+    """
+    stmt = (
+        select(item_column)
+        .join(Readset, Readset.id == readset_column)
+        .join(Readset.sample)
+        .join(Sample.specimen)
+        .where(Specimen.project_id.in_(project_id))
+    )
+    if after_id is not None:
+        stmt = stmt.where(item_column > after_id)
+    return stmt if readset_filter is None else stmt.where(readset_filter)
+
+
+def readset_scope(readset_column, specimen_id=None, sample_id=None, readset_id=None):
+    """The filter on the linked readsets for the first of specimen_id, sample_id, readset_id given, or None."""
+    if specimen_id:
+        return Specimen.id.in_([specimen_id] if isinstance(specimen_id, int) else specimen_id)
+    if sample_id:
+        return Sample.id.in_([sample_id] if isinstance(sample_id, int) else sample_id)
+    if readset_id:
+        return readset_column.in_([readset_id] if isinstance(readset_id, int) else readset_id)
+    return None
 
 
 def projects(project_id, session, deprecated=False, deleted=False):
@@ -69,9 +119,11 @@ def projects(project_id, session, deprecated=False, deleted=False):
 
     return ret
 
-def metrics(project_id, session, deliverable=None, specimen_id=None, sample_id=None, readset_id=None, metric_id=None, deprecated=False, deleted=False):
+def metrics(project_id, session, deliverable=None, specimen_id=None, sample_id=None, readset_id=None, metric_id=None,
+            deprecated=False, deleted=False, load_relationships=True, limit=None, after_id=None):
     """
-    Fetching all metrics that are part of the project or specimen or sample or readset.
+    Fetching all metrics that are part of the project or specimen or sample or readset. load_relationships loads
+    each metric's readsets, samples and specimens (for readset_ids, sample_ids, specimen_ids).
     """
     ret = {
         "DB_ACTION_WARNING": [],
@@ -81,46 +133,27 @@ def metrics(project_id, session, deliverable=None, specimen_id=None, sample_id=N
     if isinstance(project_id, str):
         project_id = [project_id]
 
-    stmt = (
-        select(Metric)
-        .options(
-            selectinload(Metric.readsets)
-            .selectinload(Readset.sample)
-            .selectinload(Sample.specimen)
-            .selectinload(Specimen.project)
-        )
-        .join(Metric.readsets)
-        .join(Readset.sample)
-        .join(Sample.specimen)
-        .join(Specimen.project)
-        .where(
-            Metric.deprecated.is_(deprecated),
-            Metric.deleted.is_(deleted),
-            Project.id.in_(project_id)
-        )
-    ).distinct()
-
+    stmt = select(Metric).where(
+        Metric.deprecated.is_(deprecated),
+        Metric.deleted.is_(deleted),
+    )
     if metric_id:
         if isinstance(metric_id, int):
             metric_id = [metric_id]
         stmt = stmt.where(Metric.id.in_(metric_id))
-    elif specimen_id:
-        if isinstance(specimen_id, int):
-            specimen_id = [specimen_id]
-        stmt = stmt.where(Specimen.id.in_(specimen_id))
-    elif sample_id:
-        if isinstance(sample_id, int):
-            sample_id = [sample_id]
-        stmt = stmt.where(Sample.id.in_(sample_id))
-    elif readset_id:
-        if isinstance(readset_id, int):
-            readset_id = [readset_id]
-        stmt = stmt.where(Readset.id.in_(readset_id))
+        readset_filter = None
+    else:
+        readset_filter = readset_scope(readset_metric.c.readset_id, specimen_id, sample_id, readset_id)
+    stmt = stmt.where(Metric.id.in_(
+        linked_to_project(readset_metric.c.metric_id, readset_metric.c.readset_id, project_id, readset_filter, after_id)
+    ))
+    if load_relationships:
+        stmt = stmt.options(selectinload(Metric.readsets).selectinload(Readset.sample).selectinload(Sample.specimen))
     if deliverable is not None:
         # Filter metrics based on deliverable status
         stmt = stmt.where(Metric.deliverable.is_(deliverable))
 
-    result = session.execute(stmt.order_by(Metric.id)).scalars().all()
+    result, ret["next_after_id"] = page(session, stmt, Metric, limit, after_id)
 
     if not result:
         ret["DB_ACTION_WARNING"].append(
@@ -142,9 +175,11 @@ def metrics(project_id, session, deliverable=None, specimen_id=None, sample_id=N
     return ret
 
 
-def files(project_id, session, deliverable=None, specimen_id=None, sample_id=None, readset_id=None, file_id=None, state=None, deprecated=False, deleted=False):
+def files(project_id, session, deliverable=None, specimen_id=None, sample_id=None, readset_id=None, file_id=None,
+          state=None, deprecated=False, deleted=False, load_relationships=True, limit=None, after_id=None):
     """
-    Fetching all files that are linked to readset.
+    Fetching all files that are linked to readset. load_relationships loads each file's readsets, samples and
+    specimens (for readset_ids, sample_ids, specimen_ids).
     """
     ret = {
         "DB_ACTION_WARNING": [],
@@ -154,41 +189,22 @@ def files(project_id, session, deliverable=None, specimen_id=None, sample_id=Non
     if isinstance(project_id, str):
         project_id = [project_id]
 
-    stmt = (
-        select(File)
-        .options(
-            selectinload(File.readsets)
-            .selectinload(Readset.sample)
-            .selectinload(Sample.specimen)
-            .selectinload(Specimen.project)
-        )
-        .join(File.readsets)
-        .join(Readset.sample)
-        .join(Sample.specimen)
-        .join(Specimen.project)
-        .where(
-            File.deprecated.is_(deprecated),
-            File.deleted.is_(deleted),
-            Project.id.in_(project_id)
-        )
-    ).distinct()
-
+    stmt = select(File).where(
+        File.deprecated.is_(deprecated),
+        File.deleted.is_(deleted),
+    )
     if file_id:
         if isinstance(file_id, int):
             file_id = [file_id]
         stmt = stmt.where(File.id.in_(file_id))
-    elif specimen_id:
-        if isinstance(specimen_id, int):
-            specimen_id = [specimen_id]
-        stmt = stmt.where(Specimen.id.in_(specimen_id))
-    elif sample_id:
-        if isinstance(sample_id, int):
-            sample_id = [sample_id]
-        stmt = stmt.where(Sample.id.in_(sample_id))
-    elif readset_id:
-        if isinstance(readset_id, int):
-            readset_id = [readset_id]
-        stmt = stmt.where(Readset.id.in_(readset_id))
+        readset_filter = None
+    else:
+        readset_filter = readset_scope(readset_file.c.readset_id, specimen_id, sample_id, readset_id)
+    stmt = stmt.where(File.id.in_(
+        linked_to_project(readset_file.c.file_id, readset_file.c.readset_id, project_id, readset_filter, after_id)
+    ))
+    if load_relationships:
+        stmt = stmt.options(selectinload(File.readsets).selectinload(Readset.sample).selectinload(Sample.specimen))
     if deliverable is not None:
         # Filter files based on deliverable status
         stmt = stmt.where(File.deliverable.is_(deliverable))
@@ -196,7 +212,7 @@ def files(project_id, session, deliverable=None, specimen_id=None, sample_id=Non
         # Filter files based on state
         stmt = stmt.where(File.state == to_enum(StateEnum, state))
 
-    result = session.execute(stmt.order_by(File.id)).scalars().all()
+    result, ret["next_after_id"] = page(session, stmt, File, limit, after_id)
 
     if not result:
         ret["DB_ACTION_WARNING"].append(
@@ -218,9 +234,12 @@ def files(project_id, session, deliverable=None, specimen_id=None, sample_id=Non
 
     return ret
 
-def locations(project_id, session, file_id=None, location_id=None, deprecated=False, deleted=False):
+def locations(project_id, session, file_id=None, location_id=None, deprecated=False, deleted=False,
+              load_relationships=True, limit=None, after_id=None):
     """
-    Fetching all locations that are linked to file.
+    Fetching all locations that are linked to file. load_relationships loads each location's file, readsets,
+    samples and specimens (for readset_ids, sample_ids, specimen_ids); without it only the locations are loaded,
+    which keeps a whole-project listing fast and small.
     """
     ret = {
         "DB_ACTION_WARNING": [],
@@ -230,38 +249,30 @@ def locations(project_id, session, file_id=None, location_id=None, deprecated=Fa
     if isinstance(project_id, str):
         project_id = [project_id]
 
-    stmt = (
-        select(Location)
-        .options(
+    stmt = select(Location).where(
+        Location.deprecated.is_(deprecated),
+        Location.deleted.is_(deleted),
+        Location.file_id.in_(linked_to_project(readset_file.c.file_id, readset_file.c.readset_id, project_id)),
+    )
+    if load_relationships:
+        stmt = stmt.options(
             selectinload(Location.file)
             .selectinload(File.readsets)
             .selectinload(Readset.sample)
             .selectinload(Sample.specimen)
-            .selectinload(Specimen.project)
         )
-        .join(Location.file)
-        .join(File.readsets)
-        .join(Readset.sample)
-        .join(Sample.specimen)
-        .join(Specimen.project)
-        .where(
-            Location.deprecated.is_(deprecated),
-            Location.deleted.is_(deleted),
-            Project.id.in_(project_id)
-        )
-    ).distinct()
 
     if file_id:
         if isinstance(file_id, int):
             file_id = [file_id]
-        stmt = stmt.where(File.id.in_(file_id))
+        stmt = stmt.where(Location.file_id.in_(file_id))
 
     if location_id:
         if isinstance(location_id, int):
             location_id = [location_id]
         stmt = stmt.where(Location.id.in_(location_id))
 
-    result = session.execute(stmt.order_by(Location.id)).scalars().all()
+    result, ret["next_after_id"] = page(session, stmt, Location, limit, after_id)
 
     if not result:
         ret["DB_ACTION_WARNING"].append(
@@ -280,9 +291,11 @@ def locations(project_id, session, file_id=None, location_id=None, deprecated=Fa
     return ret
 
 
-def operations(project_id, session, operation_id=None, readset_id=None, deprecated=False, deleted=False):
+def operations(project_id, session, operation_id=None, readset_id=None, deprecated=False, deleted=False,
+               load_relationships=True, limit=None, after_id=None):
     """
-    Fetching all operations that are linked to readset.
+    Fetching all operations that are linked to readset. load_relationships loads each operation's readsets
+    (for readset_ids).
     """
     ret = {
         "DB_ACTION_WARNING": [],
@@ -292,19 +305,11 @@ def operations(project_id, session, operation_id=None, readset_id=None, deprecat
     if isinstance(project_id, str):
         project_id = [project_id]
 
-    stmt = (
-        select(Operation)
-        .options(
-            selectinload(Operation.project),
-            selectinload(Operation.readsets)
-        )
-        .join(Operation.project)
-        .where(
-            Operation.deprecated.is_(deprecated),
-            Operation.deleted.is_(deleted),
-            Project.id.in_(project_id)
-        )
-    ).distinct()
+    stmt = select(Operation).where(
+        Operation.deprecated.is_(deprecated),
+        Operation.deleted.is_(deleted),
+        Operation.project_id.in_(project_id)
+    )
 
     if operation_id:
         if isinstance(operation_id, int):
@@ -313,9 +318,13 @@ def operations(project_id, session, operation_id=None, readset_id=None, deprecat
     elif readset_id:
         if isinstance(readset_id, int):
             readset_id = [readset_id]
-        stmt = stmt.join(Operation.readsets).where(Readset.id.in_(readset_id))
+        stmt = stmt.where(Operation.id.in_(
+            select(readset_operation.c.operation_id).where(readset_operation.c.readset_id.in_(readset_id))
+        ))
+    if load_relationships:
+        stmt = stmt.options(selectinload(Operation.readsets))
 
-    result = session.execute(stmt.order_by(Operation.id)).scalars().all()
+    result, ret["next_after_id"] = page(session, stmt, Operation, limit, after_id)
 
     if not result:
         ret["DB_ACTION_WARNING"].append(
@@ -334,9 +343,10 @@ def operations(project_id, session, operation_id=None, readset_id=None, deprecat
     return ret
 
 
-def jobs(project_id, session, job_id=None, readset_id=None, deprecated=False, deleted=False):
+def jobs(project_id, session, job_id=None, readset_id=None, deprecated=False, deleted=False, load_relationships=True,
+         limit=None, after_id=None):
     """
-    Fetching all jobs that are linked to readset.
+    Fetching all jobs that are linked to readset. load_relationships loads each job's readsets (for readset_ids).
     """
     ret = {
         "DB_ACTION_WARNING": [],
@@ -346,19 +356,11 @@ def jobs(project_id, session, job_id=None, readset_id=None, deprecated=False, de
     if isinstance(project_id, str):
         project_id = [project_id]
 
-    stmt = (
-        select(Job)
-        .options(
-            selectinload(Job.operation).selectinload(Operation.project)
-        )
-        .join(Job.operation)
-        .join(Operation.project)
-        .where(
-            Job.deprecated.is_(deprecated),
-            Job.deleted.is_(deleted),
-            Project.id.in_(project_id)
-        )
-    ).distinct()
+    stmt = select(Job).where(
+        Job.deprecated.is_(deprecated),
+        Job.deleted.is_(deleted),
+        Job.operation_id.in_(select(Operation.id).where(Operation.project_id.in_(project_id)))
+    )
 
     if job_id:
         if isinstance(job_id, int):
@@ -367,9 +369,11 @@ def jobs(project_id, session, job_id=None, readset_id=None, deprecated=False, de
     elif readset_id:
         if isinstance(readset_id, int):
             readset_id = [readset_id]
-        stmt = stmt.join(Job.readsets).where(Readset.id.in_(readset_id))
+        stmt = stmt.where(Job.id.in_(select(readset_job.c.job_id).where(readset_job.c.readset_id.in_(readset_id))))
+    if load_relationships:
+        stmt = stmt.options(selectinload(Job.readsets))
 
-    result = session.execute(stmt.order_by(Job.id)).scalars().all()
+    result, ret["next_after_id"] = page(session, stmt, Job, limit, after_id)
 
     if not result:
         ret["DB_ACTION_WARNING"].append(
@@ -388,9 +392,11 @@ def jobs(project_id, session, job_id=None, readset_id=None, deprecated=False, de
     return ret
 
 
-def readsets(project_id, session, specimen_id=None, sample_id=None, readset_id=None, deprecated=False, deleted=False):
+def readsets(project_id, session, specimen_id=None, sample_id=None, readset_id=None, deprecated=False, deleted=False,
+             load_relationships=True, limit=None, after_id=None):
     """
     Fetching all readsets that are part of a given project and linked to a specimen, sample, or readset.
+    load_relationships loads each readset's sample, specimen and experiment (for specimen_id, nucleic_acid_type).
     """
     ret = {
         "DB_ACTION_WARNING": [],
@@ -400,23 +406,22 @@ def readsets(project_id, session, specimen_id=None, sample_id=None, readset_id=N
     if isinstance(project_id, str):
         project_id = [project_id]
 
+    # One sample and one specimen per readset: the joins don't repeat a readset, no DISTINCT needed
     stmt = (
         select(Readset)
         .join(Readset.sample)
         .join(Sample.specimen)
-        .join(Specimen.project)
-        .options(
-            selectinload(Readset.sample)
-            .selectinload(Sample.specimen)
-            .selectinload(Specimen.project),
-            selectinload(Readset.experiment)
-        )
         .where(
             Readset.deprecated.is_(deprecated),
             Readset.deleted.is_(deleted),
-            Project.id.in_(project_id)
+            Specimen.project_id.in_(project_id)
         )
-    ).distinct()
+    )
+    if load_relationships:
+        stmt = stmt.options(
+            selectinload(Readset.sample).selectinload(Sample.specimen),
+            selectinload(Readset.experiment)
+        )
 
     if specimen_id:
         if isinstance(specimen_id, int):
@@ -434,7 +439,7 @@ def readsets(project_id, session, specimen_id=None, sample_id=None, readset_id=N
         # Fetch readsets by readset_id
         stmt = stmt.where(Readset.id.in_(readset_id))
 
-    result = session.execute(stmt.order_by(Readset.id)).scalars().all()
+    result, ret["next_after_id"] = page(session, stmt, Readset, limit, after_id)
 
     if not result:
         ret["DB_ACTION_WARNING"].append(

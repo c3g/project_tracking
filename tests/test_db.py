@@ -383,9 +383,10 @@ def test_query_level_operational_error_is_not_reported_as_connection_failure():
     app, path = _app_raising('canceling statement due to statement timeout')
     try:
         response = app.test_client().get('/_raise_operational')
-        assert response.status_code == 500
+        # A read stopped by READ_STATEMENT_TIMEOUT
+        assert response.status_code == 504
         errors = response.get_json()['DB_ACTION_ERROR']
-        assert errors[0] == 'Database error: canceling statement due to statement timeout'
+        assert errors[0].startswith("The query ran longer than 120 s and was stopped")
         assert not any('connection failed' in msg.lower() for msg in errors)
         assert any("'PROJ-A'" in msg for msg in errors)
     finally:

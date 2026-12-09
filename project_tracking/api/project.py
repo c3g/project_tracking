@@ -193,6 +193,37 @@ def sanity_check(item, action_output):
         ret = action_output
     return jsonify(ret)
 
+def page_args(digest_data):
+    """
+    The paging keys of a listing's json, {"limit": int or None, "after_id": int or None}. Raises ValueError for a
+    limit not between 1 and MAX_PAGE_SIZE, or an after_id that isn't an integer.
+    """
+    digest_data = digest_data or {}
+    limit, after_id = digest_data.get("limit"), digest_data.get("after_id")
+    max_size = db_actions.route.MAX_PAGE_SIZE
+    if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= max_size):
+        raise ValueError(f"'limit' must be an integer between 1 and {max_size}, not {limit!r}.")
+    if after_id is not None and (not isinstance(after_id, int) or isinstance(after_id, bool)):
+        raise ValueError(f"'after_id' must be an integer, not {after_id!r}.")
+    return {"limit": limit, "after_id": after_id}
+
+
+def page_response(item, action_output, page):
+    """
+    sanity_check for a paged listing. A caller that didn't send 'limit' gets an error rather than a listing cut
+    at PAGE_SIZE rows: an old client or a script would otherwise take the first page for the whole listing.
+    """
+    next_after_id = action_output.get("next_after_id")
+    if next_after_id is not None and page["limit"] is None:
+        return jsonify({"DB_ACTION_ERROR": [
+            f"More than {db_actions.route.PAGE_SIZE} {item} rows: ask for them page by page with 'limit' (at most "
+            f"{db_actions.route.MAX_PAGE_SIZE}) and 'after_id' (each page's 'next_after_id', null after the last "
+            f"page), narrow the query, or use 'pt-cli route', which follows the pages."
+        ]}), 400
+    action_output.setdefault("next_after_id", None)
+    return sanity_check(item, action_output)
+
+
 def get_all_subclasses(cls):
     """
     Recursively get all subclasses of a given class.
@@ -237,6 +268,9 @@ def fetch_and_format(query_fn, *args, include_relationships=False, **kwargs):
                     context={"session": session}
                 )
             except ValueError as e:
+                if "next_after_id" in query_result:
+                    # An empty page would make a client skip its rows and go on to the next one
+                    raise
                 logger.warning(str(e))
                 result["DB_ACTION_OUTPUT"] = []
         else:
@@ -248,6 +282,8 @@ def fetch_and_format(query_fn, *args, include_relationships=False, **kwargs):
         warnings = query_result.get("DB_ACTION_WARNING")
         if warnings:
             result["DB_ACTION_WARNING"] = warnings
+        if "next_after_id" in query_result:
+            result["next_after_id"] = query_result["next_after_id"]
 
     return result
 
@@ -572,7 +608,9 @@ def samples(project_id, specimen_id=None, sample_id=None, readset_id=None, diges
 @bp.route('/<string:project>/samples/<string:sample_id>/readsets', methods=['GET'])
 @bp.route('/<string:project>/specimens/<string:specimen_id>/readsets', methods=['GET'])
 @convcheck_project
-@parse_json_get(expected_keys={"project_name", "readset_name", "sample_name", "specimen_name", "include_relationships"})
+@parse_json_get(expected_keys={
+    "project_name", "readset_name", "sample_name", "specimen_name", "include_relationships", "limit", "after_id",
+})
 def readsets(project_id, specimen_id=None, sample_id=None, readset_id=None, digest_data=None):
     """
     GET:
@@ -648,23 +686,30 @@ def readsets(project_id, specimen_id=None, sample_id=None, readset_id=None, dige
             ]
         }), 400
 
+    try:
+        page = page_args(digest_data)
+    except ValueError as exc:
+        return jsonify({"DB_ACTION_ERROR": [str(exc)]}), 400
+
     result_dicts = fetch_and_format(
         db_actions.readsets,
         project_id=project_id,
         readset_id=readset_id,
         sample_id=sample_id,
         specimen_id=specimen_id,
-        include_relationships=include_relationships
+        include_relationships=include_relationships,
+        load_relationships=include_relationships,
+        **page,
         )
 
-    return sanity_check("Readset", result_dicts)
+    return page_response("Readset", result_dicts, page)
 
 
 @bp.route('/<string:project>/operations', methods=['GET'])
 @bp.route('/<string:project>/operations/<string:operation_id>', methods=['GET'])
 @bp.route('/<string:project>/readsets/<string:readset_id>/operations', methods=['GET'])
 @convcheck_project
-@parse_json_get(expected_keys={"project_name", "operation_name", "readset_name", "include_relationships"})
+@parse_json_get(expected_keys={"project_name", "operation_name", "readset_name", "include_relationships", "limit", "after_id"})
 def operations(project_id, readset_id=None, operation_id=None, digest_data=None):
     """
     GET:
@@ -726,22 +771,29 @@ def operations(project_id, readset_id=None, operation_id=None, digest_data=None)
             ]
         }), 400
 
+    try:
+        page = page_args(digest_data)
+    except ValueError as exc:
+        return jsonify({"DB_ACTION_ERROR": [str(exc)]}), 400
+
     result_dicts = fetch_and_format(
         db_actions.operations,
         project_id=project_id,
         readset_id=readset_id,
         operation_id=operation_id,
-        include_relationships=include_relationships
+        include_relationships=include_relationships,
+        load_relationships=include_relationships,
+        **page,
         )
 
-    return sanity_check("Operation", result_dicts)
+    return page_response("Operation", result_dicts, page)
 
 
 @bp.route('/<string:project>/jobs', methods=['GET'])
 @bp.route('/<string:project>/jobs/<string:job_id>', methods=['GET'])
 @bp.route('/<string:project>/readsets/<string:readset_id>/jobs', methods=['GET'])
 @convcheck_project
-@parse_json_get(expected_keys={"project_name", "job_name", "readset_name", "include_relationships"})
+@parse_json_get(expected_keys={"project_name", "job_name", "readset_name", "include_relationships", "limit", "after_id"})
 def jobs(project_id, readset_id=None, job_id=None, digest_data=None):
     """
     GET:
@@ -803,15 +855,22 @@ def jobs(project_id, readset_id=None, job_id=None, digest_data=None):
             ]
         }), 400
 
+    try:
+        page = page_args(digest_data)
+    except ValueError as exc:
+        return jsonify({"DB_ACTION_ERROR": [str(exc)]}), 400
+
     result_dicts = fetch_and_format(
         db_actions.jobs,
         project_id=project_id,
         readset_id=readset_id,
         job_id=job_id,
-        include_relationships=include_relationships
+        include_relationships=include_relationships,
+        load_relationships=include_relationships,
+        **page,
         )
 
-    return sanity_check("Job", result_dicts)
+    return page_response("Job", result_dicts, page)
 
 
 @bp.route('/<string:project>/files', methods=['GET'])
@@ -820,7 +879,7 @@ def jobs(project_id, readset_id=None, job_id=None, digest_data=None):
 @bp.route('/<string:project>/samples/<string:sample_id>/files', methods=['GET'])
 @bp.route('/<string:project>/readsets/<string:readset_id>/files', methods=['GET'])
 @convcheck_project
-@parse_json_get(expected_keys={"project_name", "file_name", "specimen_name", "sample_name", "readset_name", "deliverable", "state", "include_relationships"})
+@parse_json_get(expected_keys={"project_name", "file_name", "specimen_name", "sample_name", "readset_name", "deliverable", "state", "include_relationships", "limit", "after_id"})
 def files(project_id, specimen_id=None, sample_id=None, readset_id=None, file_id=None, digest_data=None):
     """
     GET:
@@ -932,6 +991,11 @@ def files(project_id, specimen_id=None, sample_id=None, readset_id=None, file_id
         }), 400
 
     # Fetch results from the database
+    try:
+        page = page_args(digest_data)
+    except ValueError as exc:
+        return jsonify({"DB_ACTION_ERROR": [str(exc)]}), 400
+
     result_dicts = fetch_and_format(
         db_actions.files,
         project_id=project_id,
@@ -941,16 +1005,18 @@ def files(project_id, specimen_id=None, sample_id=None, readset_id=None, file_id
         readset_id=readset_id,
         deliverable=deliverable,
         state=state,
-        include_relationships=include_relationships
+        include_relationships=include_relationships,
+        load_relationships=include_relationships,
+        **page,
         )
 
-    return sanity_check("File", result_dicts)
+    return page_response("File", result_dicts, page)
 
 
 @bp.route('/<string:project>/locations', methods=['GET'])
 @bp.route('/<string:project>/locations/<string:location_id>', methods=['GET'])
 @convcheck_project
-@parse_json_get(expected_keys={"project_name", "location_uri", "include_relationships"})
+@parse_json_get(expected_keys={"project_name", "location_uri", "include_relationships", "limit", "after_id"})
 def locations(project_id, location_id=None, digest_data=None):
     r"""
     GET:
@@ -997,14 +1063,21 @@ def locations(project_id, location_id=None, digest_data=None):
             ]
         }), 400
 
+    try:
+        page = page_args(digest_data)
+    except ValueError as exc:
+        return jsonify({"DB_ACTION_ERROR": [str(exc)]}), 400
+
     result_dicts = fetch_and_format(
         db_actions.locations,
         project_id=project_id,
         location_id=location_id,
-        include_relationships=include_relationships
+        include_relationships=include_relationships,
+        load_relationships=include_relationships,
+        **page,
         )
 
-    return sanity_check("Location", result_dicts)
+    return page_response("Location", result_dicts, page)
 
 
 @bp.route('/<string:project>/metrics', methods=['GET'])
@@ -1013,7 +1086,7 @@ def locations(project_id, location_id=None, digest_data=None):
 @bp.route('/<string:project>/samples/<string:sample_id>/metrics', methods=['GET'])
 @bp.route('/<string:project>/readsets/<string:readset_id>/metrics', methods=['GET'])
 @convcheck_project
-@parse_json_get(expected_keys={"project_name", "metric_name", "specimen_name", "sample_name", "readset_name", "deliverable", "include_relationships"})
+@parse_json_get(expected_keys={"project_name", "metric_name", "specimen_name", "sample_name", "readset_name", "deliverable", "include_relationships", "limit", "after_id"})
 def metrics(project_id, specimen_id=None, sample_id=None, readset_id=None, metric_id=None, digest_data=None):
     """
     GET:
@@ -1117,6 +1190,11 @@ def metrics(project_id, specimen_id=None, sample_id=None, readset_id=None, metri
         }), 400
 
     # Fetch results from the database
+    try:
+        page = page_args(digest_data)
+    except ValueError as exc:
+        return jsonify({"DB_ACTION_ERROR": [str(exc)]}), 400
+
     result_dicts = fetch_and_format(
         db_actions.metrics,
         project_id=project_id,
@@ -1125,10 +1203,12 @@ def metrics(project_id, specimen_id=None, sample_id=None, readset_id=None, metri
         sample_id=sample_id,
         readset_id=readset_id,
         deliverable=deliverable,
-        include_relationships=include_relationships
+        include_relationships=include_relationships,
+        load_relationships=include_relationships,
+        **page,
         )
 
-    return sanity_check("Metric", result_dicts)
+    return page_response("Metric", result_dicts, page)
 
 
 # Ingest routes

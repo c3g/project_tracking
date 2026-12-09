@@ -8,13 +8,14 @@ import click
 import flask
 from sqlalchemy import (
     create_engine,
+    event,
     inspect as sqlalchemy_inspect,
     text,
     )
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.pool import NullPool
 
-from sqlalchemy.orm import sessionmaker, scoped_session
+from sqlalchemy.orm import Session, sessionmaker, scoped_session
 
 
 class Engine:
@@ -32,6 +33,20 @@ POOL_DEFAULTS = {
     "DB_MAX_OVERFLOW": 4,
     "DB_POOL_RECYCLE": 1800,
 }
+
+
+@event.listens_for(Session, "after_begin")
+def _read_statement_timeout(session, transaction, connection):
+    """
+    A GET's queries stop after READ_STATEMENT_TIMEOUT seconds (0: never): its caller may be gone (Ctrl-C), and
+    nothing is lost. A write is never cut: a write cancelled near its commit leaves its client unsure whether it was
+    saved. SET LOCAL ends with the transaction.
+    """
+    if not (flask.has_request_context() and flask.request.method == "GET") or connection.dialect.name != "postgresql":
+        return
+    seconds = int(flask.current_app.config.get("READ_STATEMENT_TIMEOUT") or 0)
+    if seconds > 0:
+        connection.exec_driver_sql(f"SET LOCAL statement_timeout = '{seconds}s'")
 
 
 def db_label(db_uri: str) -> str:

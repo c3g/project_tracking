@@ -377,6 +377,33 @@ pt-cli reads the envelope, and exits with an error when `DB_ACTION_ERROR` is set
 - **`/health`** answers 200, or 503 when the default database or, with `oidc`, OPA can't be reached. It gives no
   detail, so it is public.
 
+## Listing large tables
+
+The listings `readsets`, `operations`, `jobs`, `files`, `locations` and `metrics`, with all their paths (by id,
+by parent ids, by name or URI), come in pages of rows ordered by id:
+- `limit` in the `json` query: the page size, 1 to 100000.
+- `after_id`: the rows with an id above it. Start without it.
+- `next_after_id` in the reply: the id to send as `after_id` for the next page, or `null` after the last page.
+
+```
+GET /project/MOH-Q/files?json={"limit": 50000}
+→ {"DB_ACTION_OUTPUT": [...50000 rows...], "next_after_id": 731245}
+GET /project/MOH-Q/files?json={"limit": 50000, "after_id": 731245}
+→ ... until "next_after_id": null
+```
+
+- **Without `limit`, a listing of more than 50000 rows is refused** (400): a script that doesn't page would
+  otherwise take the first page for the whole listing. Shorter listings answer as before, with
+  `"next_after_id": null`. `pt-cli route` follows the pages by itself.
+- **Why:** the API builds each reply in memory. A whole `locations` listing of 2.5M rows took about 5 GB in one
+  request, which crashed a VM shared with production. A page of 50000 rows takes a few hundred MB.
+- **Not a snapshot:** rows added during a listing appear in a later page when their id is higher, nothing is sent
+  twice or skipped, and a row deprecated during the listing may already have been sent.
+- A name, URI or id filter (e.g. a `location_uri` regex) is resolved again for each page.
+- **A GET's query stops after `READ_STATEMENT_TIMEOUT` seconds** (default 120, `0` for no limit): 504 with a
+  message. Its caller may have given up (Ctrl-C) while the API kept working. A write (POST) is never stopped: one
+  stopped near its commit would leave its client unsure whether it was saved.
+
 ## Concurrent writes
 
 Writes (every `POST`: ingest, modification, sample groups, `admin/create_project`) run one at a time per database:

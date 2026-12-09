@@ -163,6 +163,8 @@ def create_app(test_config=None):
         # Seconds a write waits for another write to the same database before a 503 (database.write_lock)
         WRITE_LOCK_TIMEOUT=60,
         WRITE_LOCK_RETRY_AFTER=30,
+        # Seconds a GET's query may run before PostgreSQL stops it, 0 for no limit (database._read_statement_timeout)
+        READ_STATEMENT_TIMEOUT=120,
         **database.POOL_DEFAULTS,
     )
     app.config.from_prefixed_env("C3G")
@@ -311,6 +313,13 @@ def create_app(test_config=None):
             return jsonify({
                 'DB_ACTION_ERROR': errors
             }), 503
+
+        if "canceling statement due to statement timeout" in lowered and request.method == "GET":
+            errors = [f"The query ran longer than {app.config.get('READ_STATEMENT_TIMEOUT')} s and was stopped: "
+                      "narrow it, or ask for smaller pages with 'limit'."]
+            if context_msg:
+                errors.append(context_msg)
+            return jsonify({'DB_ACTION_ERROR': errors}), 504
 
         # OperationalError also covers query-level failures (statement timeout, lock timeout, ...)
         if e.connection_invalidated or any(marker in lowered for marker in _CONNECTION_ERROR_MARKERS):
