@@ -18,6 +18,7 @@
     "mhedal": {
         "conpair_concordance": {"applies_to": ["DNA_TUMOUR", "DNA_NORMAL"], "level": "SAMPLE_GROUP", "unit": "%"},
         "conpair_contamination": {"applies_to": ["DNA_TUMOUR", "DNA_NORMAL"], "level": "SAMPLE", "unit": "%"},
+        "other_sample_match": {"level": "SAMPLE", "unit": "count"},
         "sample_identity": {"applies_to": ["DNA_TUMOUR", "DNA_NORMAL", "RNA"], "level": "SAMPLE_GROUP"}
     },
     "oncoanalyser": {

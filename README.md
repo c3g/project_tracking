@@ -924,6 +924,7 @@ kept as is in `metric.extra_metadata`:
 
 - `other_sample_match` (`run_processing`, somalier): the value is the number of SNP-array entries of other samples
   matching the readset, the same person on two plates counting twice (0 expected); the details hold every match.
+- `other_sample_match` (`mhedal`, somalier, `SAMPLE` level, any sample kind): the same, for the sample.
 - It isn't compared: the same value sent again keeps the stored details.
 
 ## File md5sums
