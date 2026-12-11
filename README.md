@@ -911,6 +911,21 @@ Metrics of the whole run, as an optional top-level list of `run_processing`, ent
   also lists the same metric rejects the payload. A run sent in several payloads needs it in each.
 - A `RUN` metric in a readset's `metric` is still accepted.
 
+### `metric_extra_metadata`
+
+A `metric_value` is one number or text: a JSON object or list as value rejects the payload. When a tool gives a
+structure, send a number as the value and the structure in `metric_extra_metadata` (any metric, any ingest route),
+kept as is in `metric.extra_metadata`:
+
+```json
+{"metric_name": "other_sample_match", "metric_value": 1, "metric_flag": "FAILED",
+ "metric_extra_metadata": {"<plate_barcode>_<sample_name>_<biosample_id>": {"sample_name": "...", "percent_match": 92.5, "n_sites": 74}}}
+```
+
+- `other_sample_match` (`run_processing`, somalier): the value is the number of SNP-array entries of other samples
+  matching the readset, the same person on two plates counting twice (0 expected); the details hold every match.
+- It isn't compared: the same value sent again keeps the stored details.
+
 ## File md5sums
 
 Every file of a `run_processing` or `analysis` payload needs a `file_md5sum`: 32 hexadecimal characters,

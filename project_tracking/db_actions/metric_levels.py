@@ -198,6 +198,7 @@ def _store(session, job, name, level, entry, entries, readsets, live):
         flag=FlagEnum(metric_json[vb.METRIC_FLAG]) if metric_json.get(vb.METRIC_FLAG) else None,
         deliverable=metric_json.get(vb.METRIC_DELIVERABLE, False),
         aggregate=AggregateEnum(entry["aggregate"]) if entry.get("aggregate") else None,
+        extra_metadata=metric_json.get(vb.METRIC_EXTRA_METADATA) or {},
         job=job,
         readsets=readsets,
     )

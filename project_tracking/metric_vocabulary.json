@@ -59,6 +59,7 @@
         "exonic_rate": {"aggregate": "AVERAGE", "applies_to": ["RNA"], "level": "READSET", "unit": "fraction"},
         "freemix": {"aggregate": "AVERAGE", "level": "READSET", "unit": "fraction"},
         "inferred_sex": {"aggregate": "N", "level": "READSET"},
+        "other_sample_match": {"aggregate": "N", "level": "READSET", "unit": "count"},
         "raw_clusters": {"aggregate": "SUM", "level": "READSET", "unit": "count"},
         "raw_duplication_rate": {"aggregate": "AVERAGE", "level": "READSET", "unit": "%"},
         "raw_mean_coverage": {"aggregate": "SUM", "level": "READSET", "unit": "x"},

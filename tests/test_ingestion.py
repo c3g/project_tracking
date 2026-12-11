@@ -1285,3 +1285,38 @@ def test_run_metric_is_stored_on_every_readset(not_app_db, run_processing_json):
     stored = not_app_db.execute(select(model.Metric).where(model.Metric.name == "run_mean_coverage")).scalars().all()
     assert sorted(r.name for m in stored for r in m.readsets) == sorted(r[vb.READSET_NAME] for r in readsets)
     assert {(m.value, m.deliverable) for m in stored} == {("34.49", True)}
+
+
+@pytest.mark.parametrize("value", [{}, {"other": {"percent_match": 92.5}}, [1, 2]], ids=["empty", "object", "list"])
+def test_metric_value_object_or_list_is_refused(not_app_db, run_processing_json, value):
+    """A metric_value that is a JSON object or list gets a 400 naming the metric, not a 500 from the database."""
+    project_id = _new_project(not_app_db, run_processing_json)
+    data = copy.deepcopy(run_processing_json)
+    data[vb.SPECIMEN][0][vb.SAMPLE][0][vb.READSET][0][vb.METRIC].append({vb.METRIC_NAME: "other_sample_match", vb.METRIC_VALUE: value})
+
+    with pytest.raises(RequestError) as error:
+        db_actions.ingest_run_processing(project_id, data, not_app_db)
+
+    assert any("'Metric' 'other_sample_match'" in m and "has a 'metric_value' that is a JSON" in m for m in error.value.message)
+
+
+def test_metric_extra_metadata_keeps_the_details(not_app_db, run_processing_json):
+    """metric_extra_metadata (a JSON object) is stored in metric.extra_metadata next to the value; anything else is a 400."""
+    project_id = _new_project(not_app_db, run_processing_json)
+    matches = {"1383286105_OTHER-1_669147": {"sample_name": "OTHER-1", "percent_match": 92.5, "n_sites": 74}}
+    metric = {vb.METRIC_NAME: "other_sample_match", vb.METRIC_VALUE: 1, vb.METRIC_FLAG: "FAILED"}
+
+    bad = copy.deepcopy(run_processing_json)
+    bad[vb.SPECIMEN][0][vb.SAMPLE][0][vb.READSET][0][vb.METRIC].append({**metric, vb.METRIC_EXTRA_METADATA: ["OTHER-1"]})
+    with pytest.raises(RequestError) as error:
+        db_actions.ingest_run_processing(project_id, bad, not_app_db)
+    assert any("has a 'metric_extra_metadata' that isn't a JSON object" in m for m in error.value.message)
+    not_app_db.rollback()
+
+    data = copy.deepcopy(run_processing_json)
+    data[vb.SPECIMEN][0][vb.SAMPLE][0][vb.READSET][0][vb.METRIC].append({**metric, vb.METRIC_EXTRA_METADATA: matches})
+    result = db_actions.ingest_run_processing(project_id, data, not_app_db)
+
+    stored = not_app_db.execute(select(model.Metric).where(model.Metric.name == "other_sample_match")).scalars().one()
+    assert (stored.value, stored.extra_metadata) == ("1", matches)
+    assert not any("other_sample_match" in w for w in result["DB_ACTION_WARNING"])

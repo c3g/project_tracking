@@ -128,10 +128,12 @@ def missing_md5sum_warning(missing):
 # Shape of each ingest payload, checked by check_payload_shape before anything else reads it. At each level:
 # "required" keys must be there (null allowed), "not_null" keys there, not null and not empty, "dates" null, empty or in their
 # format (GenPipes sends an empty job_start for a job that didn't run),
-# "lists" the lists of objects under it ("optional" ones may be missing or null), "label" and "name" name an
-# object in the messages.
+# "lists" the lists of objects under it ("optional" ones may be missing or null), "scalars" keys that can't be a
+# JSON object or list (a column holds them), "objects" keys that must be a JSON object when present (null allowed),
+# "label" and "name" name an object in the messages.
 _JOB_TIMES = {vb.JOB_START: vb.DATE_LONG_FMT, vb.JOB_STOP: vb.DATE_LONG_FMT}
-_METRIC_SHAPE = {"label": "Metric", "name": vb.METRIC_NAME, "not_null": (vb.METRIC_NAME,), "required": (vb.METRIC_VALUE,)}
+_METRIC_SHAPE = {"label": "Metric", "name": vb.METRIC_NAME, "not_null": (vb.METRIC_NAME,), "required": (vb.METRIC_VALUE,),
+                 "scalars": (vb.METRIC_VALUE,), "objects": (vb.METRIC_EXTRA_METADATA,)}
 _FILE_SHAPE = {"label": "File", "name": vb.FILE_NAME, "not_null": (vb.FILE_NAME, vb.LOCATION_URI)}
 _COPY_SHAPE = {
     "not_null": (vb.OPERATION_PLATFORM,),
@@ -212,6 +214,14 @@ def _check_shape(invalid, obj, shape, where, own):
     for key in shape.get("not_null", ()):
         if obj.get(key) is None or obj.get(key) == "":
             invalid.append(f"{where} has no '{key}'" + (f" ({_shown(obj[key])})." if key in obj else "."))
+    for key in shape.get("scalars", ()):
+        if isinstance(obj.get(key), (dict, list)):
+            invalid.append(f"{where} has a '{key}' that is a JSON {'object' if isinstance(obj[key], dict) else 'list'} "
+                           f"({_shown(obj[key])}): send a number or text"
+                           + (f", the details in '{vb.METRIC_EXTRA_METADATA}'." if key == vb.METRIC_VALUE else "."))
+    for key in shape.get("objects", ()):
+        if obj.get(key) is not None and not isinstance(obj[key], dict):
+            invalid.append(f"{where} has a '{key}' that isn't a JSON object ({_shown(obj[key])}).")
     for key, fmt in shape.get("dates", {}).items():
         value = obj.get(key)
         if value is None or value == "":
@@ -648,6 +658,8 @@ def ingest_run_processing(project_id: str, ingest_data: dict, session):
                         session=session,
                         dont_merge=True
                         )
+                    if metric_json.get(vb.METRIC_EXTRA_METADATA):
+                        metric.extra_metadata = metric_json[vb.METRIC_EXTRA_METADATA]
                     if entry and entry.get("aggregate"):
                         metric.aggregate = AggregateEnum(entry["aggregate"])
                     if warning:
@@ -1163,6 +1175,8 @@ def ingest_analysis(project_id: str, ingest_data, session):
                                 readsets=[readset],
                                 session=session
                             )
+                            if metric_json.get(vb.METRIC_EXTRA_METADATA):
+                                metric.extra_metadata = metric_json[vb.METRIC_EXTRA_METADATA]
                             if warning:
                                 ret["DB_ACTION_WARNING"].append(warning)
                             if metric not in job.metrics:

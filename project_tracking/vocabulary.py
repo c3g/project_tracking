@@ -129,6 +129,8 @@ METRIC_VALUE = "metric_value"
 METRIC_FLAG = "metric_flag"
 METRIC_DELIVERABLE = "metric_deliverable"
 METRIC_LEVEL = "metric_level"
+# A JSON object kept in metric.extra_metadata, e.g. the matches behind a count
+METRIC_EXTRA_METADATA = "metric_extra_metadata"
 # Following is not coming from JSON
 # Defining all metrics in the table?
 # METRIC_RAW_READS_COUNT = "metric_raw_reads_count"
