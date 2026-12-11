@@ -2436,6 +2436,13 @@
                 "run_ext_id": null,
                 "run_ext_src": null,
                 "run_instrument": "novaseq",
+                "run_metric": [
+                  {
+                    "metric_deliverable": true,
+                    "metric_name": "run_mean_coverage",
+                    "metric_value": "34.5"
+                  }
+                ],
                 "run_name": "250101_A00000_0001_BH0000AAXX",
                 "specimen": [
                   {

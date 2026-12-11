@@ -149,7 +149,7 @@ PAYLOAD_SHAPES = {
         "not_null": (vb.OPERATION_PLATFORM, vb.RUN_NAME, vb.RUN_DATE),
         "required": (vb.RUN_EXT_ID, vb.RUN_EXT_SRC, vb.RUN_INSTRUMENT),
         "dates": {vb.RUN_DATE: vb.DATE_LONG_FMT, **_JOB_TIMES},
-        "lists": {vb.SPECIMEN: {
+        "lists": {vb.RUN_METRIC: {**_METRIC_SHAPE, "optional": True}, vb.SPECIMEN: {
             "label": "Specimen", "name": vb.SPECIMEN_NAME, "not_null": (vb.SPECIMEN_NAME,),
             "required": (vb.SPECIMEN_COHORT, vb.SPECIMEN_INSTITUTION),
             "lists": {vb.SAMPLE: {
@@ -250,11 +250,21 @@ def check_run_processing_payload(ingest_data):
     listing all invalid values. Values must be exact (e.g. 'ON_HOLD', lane '1'); readset_state and
     metric_flag and readset_preservation may be null or missing. Also trims readset_project_year and readset_project_phase (free text,
     a number becomes text, empty becomes None), rejecting other types, and checks every file's md5sum
-    (check_md5sum). Returns the names of the files allowed without md5sum.
+    (check_md5sum). Copies each run_metric (level RUN in the metric vocabulary) into every readset's metrics.
+    Returns the names of the files allowed without md5sum.
     """
     invalid = []
     missing = []
     allow_missing = ingest_data.get(vb.ALLOW_MISSING_MD5SUM) is True
+    run_metrics = ingest_data.get(vb.RUN_METRIC) or []
+    vocabulary = metric_vocabulary().get("run_processing", {})
+    for metric_json in run_metrics:
+        name = metric_json[vb.METRIC_NAME]
+        strip_metric_value(metric_json)
+        check_enum(invalid, FlagEnum, metric_json.get(vb.METRIC_FLAG), vb.METRIC_FLAG, "Metric", f"{name}' of 'Run' '{ingest_data[vb.RUN_NAME]}", optional=True)
+        if vocabulary.get(name, {}).get("level") != "RUN":
+            invalid.append(f"'{vb.RUN_METRIC}' '{name}' isn't a RUN metric of run_processing in the metric vocabulary "
+                           f"(GET /vocabulary): put a readset's metric in its readset's '{vb.METRIC}'.")
     for specimen_json in ingest_data[vb.SPECIMEN]:
         for sample_json in specimen_json[vb.SAMPLE]:
             for readset_json in sample_json[vb.READSET]:
@@ -275,6 +285,10 @@ def check_run_processing_payload(ingest_data):
                 for metric_json in readset_json[vb.METRIC]:
                     strip_metric_value(metric_json)
                     check_enum(invalid, FlagEnum, metric_json.get(vb.METRIC_FLAG), vb.METRIC_FLAG, "Metric", f"{metric_json[vb.METRIC_NAME]}' of 'Readset' '{name}", optional=True)
+                both = {m[vb.METRIC_NAME] for m in readset_json[vb.METRIC]} & {m[vb.METRIC_NAME] for m in run_metrics}
+                if both:
+                    invalid.append(f"'Readset' '{name}' has {sorted(both)} in its '{vb.METRIC}' and in '{vb.RUN_METRIC}': keep one.")
+                readset_json[vb.METRIC].extend(dict(m) for m in run_metrics)
                 for file_json in readset_json[vb.FILE]:
                     check_md5sum(invalid, missing, file_json, allow_missing)
     if invalid:
@@ -446,8 +460,8 @@ def ingest_run_processing(project_id: str, ingest_data: dict, session):
     check_sample_nucleic_acid_type(ingest_data, session)
     if missing_md5sum:
         ret["DB_ACTION_WARNING"].append(missing_md5sum_warning(missing_md5sum))
-    # Run metrics are stored per readset, RUN ones too (the same value on each readset of the run): the vocabulary
-    # only gives their aggregate, an unlisted one is warned about
+    # Run metrics are stored per readset, RUN ones too (run_metric is copied into each readset by
+    # check_run_processing_payload): the vocabulary only gives their aggregate, an unlisted one is warned about
     run_metrics = metric_vocabulary().get("run_processing", {})
     unknown_run_metrics = set()
     unexplained_run_metrics = set()

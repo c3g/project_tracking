@@ -896,6 +896,21 @@ How the biological material of a readset was preserved, as an optional readset k
   another way, e.g. a fresh frozen first run and an FFPE top-up.
 - It is set when the readset is created. Change it with `pt-cli edit` on the `readset.preservation` column.
 
+### `run_metric`
+
+Metrics of the whole run, as an optional top-level list of `run_processing`, entries shaped like a readset's
+`metric`:
+
+```json
+{"run_name": "250101_A00000_0001_BH0000AAXX", "run_metric": [{"metric_name": "run_mean_coverage", "metric_value": "34.5", "metric_deliverable": true}], ...}
+```
+
+- Each one must be a `RUN` metric of `run_processing` in the [metric vocabulary](#metric-vocabulary); any other
+  name rejects the payload.
+- It is stored on every readset of the payload, as if each readset listed it in its `metric`. A readset that
+  also lists the same metric rejects the payload. A run sent in several payloads needs it in each.
+- A `RUN` metric in a readset's `metric` is still accepted.
+
 ## File md5sums
 
 Every file of a `run_processing` or `analysis` payload needs a `file_md5sum`: 32 hexadecimal characters,

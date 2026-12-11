@@ -1257,3 +1257,31 @@ def test_sample_alias_must_be_a_list_of_names(not_app_db, run_processing_json, a
     with pytest.raises(RequestError) as error:
         db_actions.ingest_run_processing(project_id, data, not_app_db)
     assert "'sample_alias' must be a list of names" in error.value.message
+
+
+def test_run_metric_is_stored_on_every_readset(not_app_db, run_processing_json):
+    """A run_metric (level RUN) is stored on each readset of the payload; a non-RUN one or a duplicate is refused."""
+    project_id = _new_project(not_app_db, run_processing_json)
+    run_metric = {vb.METRIC_NAME: "run_mean_coverage", vb.METRIC_VALUE: " 34.49 ", vb.METRIC_DELIVERABLE: True}
+    readsets = [r for s in run_processing_json[vb.SPECIMEN] for sa in s[vb.SAMPLE] for r in sa[vb.READSET]]
+
+    for problem, edit in [
+        ("isn't a RUN metric", lambda d: d[vb.RUN_METRIC].append({vb.METRIC_NAME: "raw_reads_count", vb.METRIC_VALUE: 1})),
+        ("in its 'metric' and in 'run_metric'",
+         lambda d: d[vb.SPECIMEN][0][vb.SAMPLE][0][vb.READSET][0][vb.METRIC].append(dict(run_metric))),
+    ]:
+        bad = copy.deepcopy(run_processing_json)
+        bad[vb.RUN_METRIC] = [dict(run_metric)]
+        edit(bad)
+        with pytest.raises(RequestError) as error:
+            db_actions.ingest_run_processing(project_id, bad, not_app_db)
+        assert any(problem in m for m in error.value.message)
+        not_app_db.rollback()
+
+    data = copy.deepcopy(run_processing_json)
+    data[vb.RUN_METRIC] = [run_metric]
+    db_actions.ingest_run_processing(project_id, data, not_app_db)
+
+    stored = not_app_db.execute(select(model.Metric).where(model.Metric.name == "run_mean_coverage")).scalars().all()
+    assert sorted(r.name for m in stored for r in m.readsets) == sorted(r[vb.READSET_NAME] for r in readsets)
+    assert {(m.value, m.deliverable) for m in stored} == {("34.49", True)}

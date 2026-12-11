@@ -61,6 +61,8 @@ RUN_EXT_SRC = "run_ext_src"
 RUN_NAME = "run_name"
 RUN_INSTRUMENT = "run_instrument"
 RUN_DATE = "run_date"
+# Metrics of the whole run (level RUN), stored on each readset of the payload
+RUN_METRIC = "run_metric"
 
 # readset table
 READSET = "readset"

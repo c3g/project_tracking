@@ -9,6 +9,9 @@
         "run_name": "250101_A00000_0001_BH0000AAXX",
         "run_instrument": "novaseq",
         "run_date": "2025-01-01 00:00:00",
+        "run_metric": [
+            {"metric_name": "run_mean_coverage", "metric_value": "34.5", "metric_deliverable": true}
+        ],
         "specimen": [
             {
                 "specimen_ext_id": null,
