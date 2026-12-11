@@ -83,7 +83,7 @@ fi
 # 4. Copy: no writes during it. Objects are created as the target role (--role), without the source's owners and grants
 started=$(date +%s)
 back() {
-    log "Failed or cut: $TARGET may be half filled (empty it before a new try)"
+    log "Failed or cut: $TARGET may hold data (empty it before a new try)"
     [ $REHEARSAL = 1 ] || { log "  starting the 3.1.6 API again"; "${S[@]}" start "$OLD_API_UNIT" || true; }
     exit 1
 }
@@ -93,7 +93,7 @@ if [ $REHEARSAL = 0 ]; then
     log "  $OLD_API_UNIT stopped, copying"
 fi
 sudo -u postgres pg_dump -Fc --no-owner --no-acl -d "$SOURCE" \
-    | sudo -u postgres pg_restore --exit-on-error --no-owner --no-acl --role="$ROLE" -d "$TARGET"
+    | sudo -u postgres pg_restore --single-transaction --exit-on-error --no-owner --no-acl --role="$ROLE" -d "$TARGET"
 log "  copied in $(( $(date +%s) - started )) s"
 
 # 5. Nothing lost: the same row count in every table
