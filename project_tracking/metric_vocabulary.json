@@ -66,6 +66,7 @@
         "raw_median_insert_size": {"aggregate": "AVERAGE", "level": "READSET", "unit": "bp"},
         "raw_reads_count": {"aggregate": "SUM", "level": "READSET", "unit": "count"},
         "rrna_rate": {"aggregate": "AVERAGE", "applies_to": ["RNA"], "level": "READSET", "unit": "fraction"},
+        "run_mean_coverage": {"level": "RUN", "unit": "x"},
         "sex_concordance": {"aggregate": "N", "level": "READSET"},
         "species_check": {"aggregate": "N", "level": "READSET"}
     }

@@ -12,7 +12,7 @@ DEFAULT_METRIC_VOCABULARY = json.loads(
     resources.files(__package__).joinpath("metric_vocabulary.json").read_text(encoding="utf-8")
 )
 
-LEVELS = ("READSET", "SAMPLE", "SAMPLE_GROUP")
+LEVELS = ("READSET", "RUN", "SAMPLE", "SAMPLE_GROUP")
 AGGREGATES = ("SUM", "AVERAGE", "N")
 # RNA isn't split into tumour and normal: unlike a DNA pair, the difference isn't biologically relevant here
 SAMPLE_KINDS = ("DNA_TUMOUR", "DNA_NORMAL", "RNA")
@@ -39,8 +39,10 @@ def validate_metric_vocabulary(vocabulary):
                 problems.append(f"{where} has unknown keys {sorted(set(entry) - ENTRY_KEYS)}")
             if entry.get("level") not in LEVELS:
                 problems.append(f"{where} needs a level among {list(LEVELS)}")
-            elif operation == "run_processing" and entry["level"] != "READSET":
-                problems.append(f"{where}: run_processing metrics are per readset")
+            elif operation == "run_processing" and entry["level"] not in ("READSET", "RUN"):
+                problems.append(f"{where}: run_processing metrics are per readset or per run")
+            elif operation != "run_processing" and entry["level"] == "RUN":
+                problems.append(f"{where}: only run_processing metrics can be per run")
             if entry.get("aggregate") not in (None, *AGGREGATES):
                 problems.append(f"{where} has an aggregate not among {list(AGGREGATES)}")
             if entry.get("unit") is not None and not isinstance(entry["unit"], str):

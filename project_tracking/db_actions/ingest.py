@@ -446,7 +446,8 @@ def ingest_run_processing(project_id: str, ingest_data: dict, session):
     check_sample_nucleic_acid_type(ingest_data, session)
     if missing_md5sum:
         ret["DB_ACTION_WARNING"].append(missing_md5sum_warning(missing_md5sum))
-    # Run metrics are always per readset: the vocabulary only gives their aggregate, an unlisted one is warned about
+    # Run metrics are stored per readset, RUN ones too (the same value on each readset of the run): the vocabulary
+    # only gives their aggregate, an unlisted one is warned about
     run_metrics = metric_vocabulary().get("run_processing", {})
     unknown_run_metrics = set()
     unexplained_run_metrics = set()

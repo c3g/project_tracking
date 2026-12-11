@@ -271,8 +271,10 @@ def test_vocabulary_route_lists_metrics(client):
 
 
 def test_invalid_vocabulary_is_refused():
-    with pytest.raises(ValueError, match="run_processing metrics are per readset"):
+    with pytest.raises(ValueError, match="run_processing metrics are per readset or per run"):
         validate_metric_vocabulary({"run_processing": {"x": {"level": "SAMPLE"}}})
+    with pytest.raises(ValueError, match="only run_processing metrics can be per run"):
+        validate_metric_vocabulary({"mhedal": {"x": {"level": "RUN"}}})
     with pytest.raises(ValueError, match="applies_to"):
         validate_metric_vocabulary({"mhedal": {"x": {"level": "SAMPLE", "applies_to": ["DNA"]}}})
 

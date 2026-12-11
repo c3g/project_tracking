@@ -1055,7 +1055,8 @@ default, so later changes to the default don't reach a deployment that overrides
 "run_processing": {"raw_reads_count": {"level": "READSET", "unit": "count", "aggregate": "SUM"}}
 ```
 
-- `level`: `READSET` (one readset), `SAMPLE` (one sample, whatever readsets it was computed from) or
+- `level`: `READSET` (one readset), `RUN` (the whole sequencing run, e.g. `run_mean_coverage`; `run_processing`
+  only), `SAMPLE` (one sample, whatever readsets it was computed from) or
   `SAMPLE_GROUP` (several samples together, e.g. a tumour/normal pair: the samples of the job's readsets).
   It isn't stored on the metric: it's read from the vocabulary, by operation and metric name, so a
   vocabulary change applies to the metrics already stored.
@@ -1114,8 +1115,8 @@ for now. Deprecating a whole earlier run is safe when the later launch didn't us
 version, or a relaunch after its results folder was removed (a blacklisted readset).
 
 An operation not in the vocabulary (e.g. `dragen` for now) stores its metrics as before, without
-a level, with one warning. `run_processing` metrics are always per readset: the vocabulary only gives
-their unit and aggregate, and an unlisted one is only warned about. `digest_delivery` lists sample and
+a level, with one warning. `run_processing` metrics are always stored per readset, `RUN` ones
+too (each readset of the run carries the run's value): the vocabulary only gives their unit and aggregate, and an unlisted one is only warned about. `digest_delivery` lists sample and
 sample group metrics once on the sample (`metric`, with the `sample` names for a group), readset metrics
 on the readset. Override the vocabulary like the analysis one, with `METRIC_VOCABULARY`
 (`C3G_METRIC_VOCABULARY` / `C3G_METRIC_VOCABULARY_FILE`).
