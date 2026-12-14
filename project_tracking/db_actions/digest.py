@@ -446,7 +446,7 @@ def readset_file_map(readset, location_endpoint, ret):
     for file in readset_files:
         uri = None
         if file.type in ["fastq", "fq", "fq.gz", "fastq.gz"]:
-            read_type = file.extra_metadata.get("read_type")
+            read_type = (file.extra_metadata or {}).get("read_type")
             if read_type in ["R1", "R2"]:
                 uri = extract_file_uri(file, location_endpoint)
                 if uri:

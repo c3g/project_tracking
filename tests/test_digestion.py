@@ -531,3 +531,16 @@ def test_digest_oncoanalyser_samplesheet_same_lane_twice(client, run_processing_
         "library_id:MoHQ-CM-1-3-15000863775-19933DT.A01433_0157_1;lane:001;flowcell:HM3NHDSX2",
         "library_id:MoHQ-CM-1-3-15000863775-19933DT.A01433_0999_1;lane:001;flowcell:HM9ZZDSX2",
     ]
+
+
+
+def test_readset_file_map_with_null_file_metadata():
+    """A fastq whose extra_metadata is NULL has no read type: it is skipped, not a 500."""
+    from types import SimpleNamespace
+    from project_tracking.db_actions.digest import readset_file_map
+    fastq = SimpleNamespace(type="fastq.gz", extra_metadata=None, deleted=False, name="R1.fastq.gz",
+                            locations=[SimpleNamespace(endpoint="abacus", deleted=False, uri="abacus:///R1.fastq.gz")])
+    job = SimpleNamespace(files=[fastq])
+    readset = SimpleNamespace(operations=[SimpleNamespace(name="run_processing", jobs=[job])], files=[fastq], name="RS")
+    ret = {"DB_ACTION_WARNING": []}
+    assert readset_file_map(readset, "abacus", ret)["R1"] is None
