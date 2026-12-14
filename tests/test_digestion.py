@@ -538,9 +538,23 @@ def test_readset_file_map_with_null_file_metadata():
     """A fastq whose extra_metadata is NULL has no read type: it is skipped, not a 500."""
     from types import SimpleNamespace
     from project_tracking.db_actions.digest import readset_file_map
-    fastq = SimpleNamespace(type="fastq.gz", extra_metadata=None, deleted=False, name="R1.fastq.gz",
+    fastq = SimpleNamespace(type="fastq.gz", extra_metadata=None, deleted=False, deprecated=False, name="R1.fastq.gz",
                             locations=[SimpleNamespace(endpoint="abacus", deleted=False, uri="abacus:///R1.fastq.gz")])
     job = SimpleNamespace(files=[fastq])
     readset = SimpleNamespace(operations=[SimpleNamespace(name="run_processing", jobs=[job])], files=[fastq], name="RS")
     ret = {"DB_ACTION_WARNING": []}
     assert readset_file_map(readset, "abacus", ret)["R1"] is None
+
+
+def test_readset_file_map_leaves_deprecated_files_out():
+    """A deprecated fastq isn't in the readset file nor the samplesheet, even with its location still there."""
+    from types import SimpleNamespace
+    from project_tracking.db_actions.digest import readset_file_map
+    location = [SimpleNamespace(endpoint="abacus", deleted=False, uri="abacus:///R1.fastq.gz")]
+    fastq = SimpleNamespace(type="fastq.gz", extra_metadata={"read_type": "R1"}, deleted=False, deprecated=True,
+                            name="R1.fastq.gz", locations=location)
+    readset = SimpleNamespace(operations=[SimpleNamespace(name="run_processing", jobs=[SimpleNamespace(files=[fastq])])],
+                              files=[fastq], name="RS")
+    assert readset_file_map(readset, "abacus", {"DB_ACTION_WARNING": []})["R1"] is None
+    fastq.deprecated = False
+    assert readset_file_map(readset, "abacus", {"DB_ACTION_WARNING": []})["R1"] == "/R1.fastq.gz"

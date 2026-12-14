@@ -440,7 +440,8 @@ def readset_file_map(readset, location_endpoint, ret):
     file_map = {"R1": None, "R2": None, "bam": None, "bed": None}
     readset_files = [
         file for op in readset.operations if op.name == "run_processing"
-        for job in op.jobs for file in job.files if file in readset.files and not file.deleted
+        # A deprecated file (e.g. a bad FASTQ replaced) isn't analysed, even while its location is still there
+        for job in op.jobs for file in job.files if file in readset.files and not file.deleted and not file.deprecated
     ]
 
     for file in readset_files:
