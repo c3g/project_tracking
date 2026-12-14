@@ -11,7 +11,8 @@ from sqlalchemy.exc import OperationalError
 from .. import db_actions
 
 from ..database import (
-    _configured_db_uris, create_project_database, databases_holding_project, db_label, session_scope, write_lock
+    PROJECT_NAME_LOCK_KEY, _configured_db_uris, create_project_database, databases_holding_project, db_label,
+    session_scope, write_lock
 )
 from ..model import Project
 from ..schema import serialize
@@ -184,39 +185,40 @@ def create_project(project_name: str, ingest_data=None):
             (f"Unknown database '{given}'" if given else "'database' is required with several databases")
             + f": one of {labels}."
         ]}), 400
-    found, unreachable = databases_holding_project(current_app.config, project_name)
-    elsewhere = sorted(db_label(u) for u in found if u != uri)
-    if elsewhere:
-        return jsonify({"DB_ACTION_ERROR": [
-            f"'Project' '{project_name}' already exists in database {elsewhere}: a name is in one database only."
-        ]}), 409
-    if unreachable and uri not in found:
-        return jsonify({"DB_ACTION_ERROR": [
-            f"Databases {sorted(db_label(u) for u in unreachable)} couldn't be read to check that '{project_name}' "
-            f"isn't there: nothing created, try again later."
-        ]}), 503
-    g.project_db_uri = uri
+    # One creation at a time across all databases: the name check below and the creation can't interleave with
+    # another admin's, which could create the same name in another database
+    with write_lock(db_uri=current_app.config['SQLALCHEMY_DATABASE_URI'], key=PROJECT_NAME_LOCK_KEY):
+        found, unreachable = databases_holding_project(current_app.config, project_name)
+        elsewhere = sorted(db_label(u) for u in found if u != uri)
+        if elsewhere:
+            return jsonify({"DB_ACTION_ERROR": [
+                f"'Project' '{project_name}' already exists in database {elsewhere}: a name is in one database only."
+            ]}), 409
+        if unreachable and uri not in found:
+            return jsonify({"DB_ACTION_ERROR": [
+                f"Databases {sorted(db_label(u) for u in unreachable)} couldn't be read to check that '{project_name}' "
+                f"isn't there: nothing created, try again later."
+            ]}), 503
+        g.project_db_uri = uri
 
-    # shortcut: two admins creating one name in two databases at the same moment both succeed (the routes then
-    # answer 409 and db-revisions lists it); add a lock across databases if creating projects ever gets frequent
-    with write_lock(), session_scope() as session:
-        result = db_actions.create_project(
-            project_name=project_name,
-            session=session,
-            ext_id=ext_id,
-            ext_src=ext_src,
-        )
-
-        output = result.get("DB_ACTION_OUTPUT", [])
-        if output:
-            serialized = serialize(
-                output,
-                include_relationships=False,
-                context={"session": session}
+        with write_lock(), session_scope() as session:
+            result = db_actions.create_project(
+                project_name=project_name,
+                session=session,
+                ext_id=ext_id,
+                ext_src=ext_src,
             )
-            result["DB_ACTION_OUTPUT"] = serialized if isinstance(serialized, list) else [serialized]
-            for row in result["DB_ACTION_OUTPUT"]:
-                row["_database"] = db_label(uri)
-        else:
-            result["DB_ACTION_OUTPUT"] = []
+
+            output = result.get("DB_ACTION_OUTPUT", [])
+            if output:
+                serialized = serialize(
+                    output,
+                    include_relationships=False,
+                    context={"session": session}
+                )
+                result["DB_ACTION_OUTPUT"] = serialized if isinstance(serialized, list) else [serialized]
+                for row in result["DB_ACTION_OUTPUT"]:
+                    row["_database"] = db_label(uri)
+            else:
+                result["DB_ACTION_OUTPUT"] = []
     return jsonify(result)

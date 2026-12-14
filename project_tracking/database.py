@@ -260,10 +260,13 @@ def get_session(no_app=False, db_uri=None, project_id=None):  # noqa: project_id
 # Hold it in psql to keep the API's writes out of a database during manual changes:
 #   SELECT pg_advisory_lock(8103206596171625573);  ...  SELECT pg_advisory_unlock(8103206596171625573);
 WRITE_LOCK_KEY = 8103206596171625573  # b"pt_write" as a big-endian integer
+# Key of the lock creating a project takes on the default database (SQLALCHEMY_DATABASE_URI): one place for every
+# database, so a name can't be created in two databases at once
+PROJECT_NAME_LOCK_KEY = 8103206596171625574
 
 
 @contextmanager
-def write_lock(db_uri=None):
+def write_lock(db_uri=None, key=WRITE_LOCK_KEY):
     """
     Run a write request alone on its database: take the database's write lock (WRITE_LOCK_KEY) on a connection of its
     own, waiting at most WRITE_LOCK_TIMEOUT seconds, else raise DatabaseBusyError (503 with Retry-After). The lock is
@@ -288,7 +291,7 @@ def write_lock(db_uri=None):
         try:
             # SET LOCAL: the timeout ends with this transaction, the lock (session level) stays
             connection.execute(text(f"SET LOCAL lock_timeout = '{timeout}s'"))
-            connection.execute(text("SELECT pg_advisory_lock(:key)"), {"key": WRITE_LOCK_KEY})
+            connection.execute(text("SELECT pg_advisory_lock(:key)"), {"key": key})
             connection.commit()
         except OperationalError as error:
             connection.rollback()
@@ -300,7 +303,7 @@ def write_lock(db_uri=None):
             yield
         finally:
             try:
-                connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": WRITE_LOCK_KEY})
+                connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
                 connection.commit()
             except Exception:  # pylint: disable=broad-except
                 # Drop the connection: closing it releases the lock

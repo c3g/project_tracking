@@ -14,7 +14,7 @@ import sqlalchemy
 from sqlalchemy import text
 
 from project_tracking import create_app
-from project_tracking.database import WRITE_LOCK_KEY, Engine, db_label, init_db
+from project_tracking.database import PROJECT_NAME_LOCK_KEY, WRITE_LOCK_KEY, Engine, db_label, init_db
 
 SERVER = os.getenv("PT_TEST_POSTGRES")
 pytestmark = pytest.mark.skipif(not SERVER, reason="PT_TEST_POSTGRES not set: the write lock needs PostgreSQL")
@@ -60,10 +60,10 @@ def client(databases):
         engine.dispose()
 
 
-def _held(uri):
-    """A connection holding uri's write lock, like psql during a manual change."""
+def _held(uri, key=WRITE_LOCK_KEY):
+    """A connection holding uri's write lock (or the lock of key), like psql during a manual change."""
     connection = sqlalchemy.create_engine(uri, poolclass=sqlalchemy.pool.NullPool).connect()
-    connection.execute(text("SELECT pg_advisory_lock(:key)"), {"key": WRITE_LOCK_KEY})
+    connection.execute(text("SELECT pg_advisory_lock(:key)"), {"key": key})
     connection.commit()
     return connection
 
@@ -140,3 +140,33 @@ def test_pool_follows_the_config_and_waiting_writes_leave_it_to_reads(client, da
             writer.join()
         holder.close()
     assert results == [503, 503, 503]
+
+
+def test_creating_a_project_waits_for_another_creation_in_any_database(client, databases):
+    """Creations share one lock on the default database: a name can't be created in two databases at once."""
+    uri_a, uri_b = databases
+    held = _held(uri_a, PROJECT_NAME_LOCK_KEY)
+    try:
+        response = client.post("/admin/create_project/PROJ-C", json={"database": db_label(uri_b)})
+        assert response.status_code == 503
+        assert response.headers["Retry-After"] == "5"
+    finally:
+        held.close()
+    assert client.post("/admin/create_project/PROJ-C", json={"database": db_label(uri_b)}).status_code == 200
+
+
+def test_a_locked_project_table_doesnt_block_requests_for_another_database(client, databases, monkeypatch):
+    """A lock on database b's project table: a request for PROJ-A (database a) still answers, after the lookup timeout."""
+    from project_tracking import database
+    monkeypatch.setattr(database, "ROUTING_LOOKUP_TIMEOUT", 1)
+    _, uri_b = databases
+    blocker = sqlalchemy.create_engine(uri_b, poolclass=sqlalchemy.pool.NullPool).connect()
+    blocker.execute(text("LOCK TABLE project IN ACCESS EXCLUSIVE MODE"))
+    try:
+        started = time.monotonic()
+        response = client.get("/project/PROJ-A/specimens")
+        assert response.status_code == 200
+        assert time.monotonic() - started < 10
+    finally:
+        blocker.rollback()
+        blocker.close()
