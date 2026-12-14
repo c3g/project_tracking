@@ -236,3 +236,15 @@ def test_dev_sequence_replayed(not_app_db, genpipes_json, project):
     assert files_at(not_app_db, "star/RT.bam") == [(B, True, []), (C, False, [ROOT + "star/RT.bam"])]
     assert len(jobs_named(not_app_db, "amber")) == 1
     assert sorted(j.start.hour for j in jobs_named(not_app_db, "star")) == [10, 12]
+
+
+def test_a_job_of_another_pipeline_is_never_reused(not_app_db, genpipes_json, project):
+    """Same job name, times and readset, but another pipeline: a separate job, its files and metrics stay its own."""
+    task = ("amber", T1, T2, [0], [("amber/amber.version", A)])
+    send(not_app_db, project, genpipes_json, "run 1", [task])
+    other = launch(genpipes_json, "run 2", [("amber", T1, T2, [0], [("other/amber.version", B)])])
+    other[vb.OPERATION_PIPELINE] = "DnaSeq"
+    other[vb.OPERATION_PROTOCOL] = "germline_snv"
+    db_actions.ingest_analysis(project, other, not_app_db)
+
+    assert len(jobs_named(not_app_db, "amber")) == 2

@@ -16,6 +16,7 @@ from sqlalchemy import (
     DateTime,
     Table,
     LargeBinary,
+    and_,
     select
     )
 
@@ -1111,9 +1112,15 @@ class Job(BaseTable):
             return latest, warning
 
         if readset is not None and start is not None and stop is not None:
+            # Only a job of the same tool: another analysis's job with the same name and times isn't this task
+            same_tool = cls.operation.has(and_(
+                Operation.name.is_not_distinct_from(operation.name),
+                Operation.pipeline.is_not_distinct_from(operation.pipeline),
+                Operation.protocol.is_not_distinct_from(operation.protocol),
+            ))
             cached = session.query(cls).filter(
-                *same_job[1:], cls.operation != operation, cls.start == start, cls.stop == stop, cls.status == status,
-                cls.readsets.contains(readset)
+                *same_job[1:], cls.operation != operation, same_tool, cls.start == start, cls.stop == stop,
+                cls.status == status, cls.readsets.contains(readset)
             ).order_by(cls.id).first()
             if cached:
                 return cached, f"Job with id {cached.id} and name {cached.name} is the same task, reused."
