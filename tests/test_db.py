@@ -624,3 +624,21 @@ def test_db_revisions_reports_projects_in_several_databases():
         assert f"'proj-a' in '{default_label}'" in result.output and f"'PROJ-A' in '{prja_label}'" in result.output
         assert "PROJ-B" not in result.output
         assert "1 project(s) in several databases" in result.output
+
+
+def test_sessions_are_closed_when_an_error_ended_the_request(app):
+    """Flask hands the teardown the exception that ended the context: the sessions are still removed."""
+    import flask
+
+    class Scoped:
+        removed = False
+
+        def remove(self):
+            self.removed = True
+
+    scoped = Scoped()
+    context = app.app_context()
+    context.push()
+    flask.g.sessions = {"db": scoped}
+    context.pop(RuntimeError("the request failed"))
+    assert scoped.removed

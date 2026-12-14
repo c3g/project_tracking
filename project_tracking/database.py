@@ -540,7 +540,8 @@ def db_revisions_command():
 
 
 def init_app(app):
-    app.teardown_appcontext(close_db)
+    # Flask passes the exception that ended the context: never read it as no_app
+    app.teardown_appcontext(lambda _exception: close_db())
     app.cli.add_command(init_db_command)
     app.cli.add_command(init_all_dbs_command)
     app.cli.add_command(version_command)
