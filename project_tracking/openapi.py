@@ -104,6 +104,10 @@ def entity_component(spec, converter, name, factory):
             continue
         if isinstance(column.type, SQLAlchemyEnum):
             properties[attr.key] = {"type": "string", "enum": [member.value for member in column.type.enum_class]}
+            if column.nullable:
+                # OpenAPI 3.0: a nullable enum lists null among its values too
+                properties[attr.key]["nullable"] = True
+                properties[attr.key]["enum"].append(None)
         elif isinstance(column.type, JSON):
             default = getattr(column.default, "arg", None)
             is_list = getattr(default, "__name__", None) == "list"

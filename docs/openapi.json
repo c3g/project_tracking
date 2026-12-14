@@ -75,8 +75,10 @@
               "VALID",
               "ON_HOLD",
               "INVALID",
-              "DELIVERED"
+              "DELIVERED",
+              null
             ],
+            "nullable": true,
             "type": "string"
           },
           "tablename": {
@@ -151,8 +153,10 @@
               "COMPLETED",
               "FAILED",
               "OUT_OF_MEMORY",
-              "CANCELLED"
+              "CANCELLED",
+              null
             ],
+            "nullable": true,
             "type": "string"
           },
           "stop": {
@@ -269,8 +273,10 @@
             "enum": [
               "SUM",
               "AVERAGE",
-              "N"
+              "N",
+              null
             ],
+            "nullable": true,
             "type": "string"
           },
           "creation": {
@@ -305,8 +311,10 @@
               "WARNING",
               "FAILED",
               "MISSING",
-              "NOT_APPLICABLE"
+              "NOT_APPLICABLE",
+              null
             ],
+            "nullable": true,
             "type": "string"
           },
           "id": {
@@ -554,8 +562,10 @@
               "5",
               "6",
               "7",
-              "8"
+              "8",
+              null
             ],
+            "nullable": true,
             "type": "string"
           },
           "modification": {
@@ -572,8 +582,10 @@
           "preservation": {
             "enum": [
               "FFPE",
-              "FRESH_FROZEN"
+              "FRESH_FROZEN",
+              null
             ],
+            "nullable": true,
             "type": "string"
           },
           "project_phase": {
@@ -593,8 +605,10 @@
           "sequencing_type": {
             "enum": [
               "SINGLE_END",
-              "PAIRED_END"
+              "PAIRED_END",
+              null
             ],
+            "nullable": true,
             "type": "string"
           },
           "specimen_id": {
@@ -605,8 +619,10 @@
               "VALID",
               "ON_HOLD",
               "INVALID",
-              "DELIVERED"
+              "DELIVERED",
+              null
             ],
+            "nullable": true,
             "type": "string"
           },
           "tablename": {

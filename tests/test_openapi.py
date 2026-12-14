@@ -58,7 +58,9 @@ def test_spec_content(app):
         "specimen_name", "sample_group_name", "sample_name"
     }
     readset = spec["components"]["schemas"]["Readset"]["properties"]
-    assert readset["state"]["enum"] == ["VALID", "ON_HOLD", "INVALID", "DELIVERED"]
+    # Nullable columns: null is one of the values (OpenAPI 3.0), e.g. preservation is null on older readsets
+    assert readset["state"]["enum"] == ["VALID", "ON_HOLD", "INVALID", "DELIVERED", None]
+    assert readset["preservation"] == {"type": "string", "enum": ["FFPE", "FRESH_FROZEN", None], "nullable": True}
     samples = spec["paths"]["/project/{project}/samples"]["get"]
     assert samples["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["DB_ACTION_OUTPUT"] == {
         "type": "array", "items": {"$ref": "#/components/schemas/Sample"}
