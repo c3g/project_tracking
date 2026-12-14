@@ -642,3 +642,21 @@ def test_sessions_are_closed_when_an_error_ended_the_request(app):
     flask.g.sessions = {"db": scoped}
     context.pop(RuntimeError("the request failed"))
     assert scoped.removed
+
+
+def test_project_lookup_counts_a_database_without_the_table_or_grant_as_unreadable(monkeypatch):
+    """A database whose project table can't be read (missing, no SELECT grant) is unreadable, not a 500 for everyone."""
+    from sqlalchemy.exc import ProgrammingError
+    from project_tracking import database
+
+    class Refused:
+        def connect(self):
+            raise ProgrammingError("SELECT project.id", {}, Exception("permission denied for table project"))
+
+    with _tmp_db() as readable, _tmp_db() as refused:
+        init_db(readable)
+        engines = {readable: database.get_engine(readable)}
+        monkeypatch.setattr(database, "get_engine", lambda uri: engines.get(uri) or Refused())
+        config = {"SQLALCHEMY_DATABASE_URI": readable, "PROJECT_DATABASES": [readable, refused]}
+        found, unreadable = database.databases_holding_project(config, "NOPE")
+    assert (found, unreadable) == ([], [refused])

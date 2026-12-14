@@ -12,7 +12,7 @@ from sqlalchemy import (
     inspect as sqlalchemy_inspect,
     text,
     )
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.pool import NullPool
 
 from sqlalchemy.orm import Session, sessionmaker, scoped_session
@@ -56,6 +56,10 @@ def db_label(db_uri: str) -> str:
         return parsed.path.rsplit("/", maxsplit=1)[-1] or "sqlite"
     # Never the netloc or the URI: they can hold the password
     return parsed.path.lstrip("/") or parsed.hostname or "unknown"
+
+
+# Seconds the project lookup of each request waits on one database before counting it as unreadable
+ROUTING_LOOKUP_TIMEOUT = 10
 
 
 def _configured_db_uris(config):
@@ -113,10 +117,14 @@ def databases_holding_project(config, name):
     for uri in _configured_db_uris(config):
         try:
             with get_engine(uri).connect() as connection:
+                if connection.dialect.name == "postgresql":
+                    # A lock on one database's project table can't hold every request: past it, that database is unreadable
+                    connection.exec_driver_sql(f"SET LOCAL statement_timeout = '{ROUTING_LOOKUP_TIMEOUT}s'")
                 stmt = select(Project.id).where(func.lower(Project.name) == name.lower()).limit(1)
                 if connection.execute(stmt).first() is not None:
                     found.append(uri)
-        except OperationalError as error:
+        # DBAPIError: also a missing project table or a missing grant (ProgrammingError), not only a connection failure
+        except DBAPIError as error:
             logging.error("Project lookup: %s not read: %s", db_label(uri), str(getattr(error, 'orig', error)).strip())
             unreachable.append(uri)
     return found, unreachable
