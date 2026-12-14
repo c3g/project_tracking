@@ -200,7 +200,7 @@ def test_removed_readsets_keep_their_nucleic_acid_type(client, app, run_processi
     assert modification(restore, rna_ids).status_code == 200
 
 
-def test_refused_commit_keeps_the_database_message_in_the_log(caplog):
+def test_refused_commit_keeps_the_database_message_in_the_log(caplog, monkeypatch):
     """A save the database refuses says so with a log reference; its message (rows, SQL) stays in the log."""
     from sqlalchemy.exc import IntegrityError
     from project_tracking.db_actions import modification as mod
@@ -215,8 +215,14 @@ def test_refused_commit_keeps_the_database_message_in_the_log(caplog):
             self.rolled_back = True
 
     session = Refusing()
-    with caplog.at_level(logging.ERROR), pytest.raises(mod.RequestError) as refused:
-        mod.commit(session)
+    # An alembic test's fileConfig disables existing loggers: listen on the module's logger itself
+    monkeypatch.setattr(mod.logger, "disabled", False)
+    mod.logger.addHandler(caplog.handler)
+    try:
+        with caplog.at_level(logging.ERROR), pytest.raises(mod.RequestError) as refused:
+            mod.commit(session)
+    finally:
+        mod.logger.removeHandler(caplog.handler)
     assert session.rolled_back
     message = str(refused.value.to_dict())
     assert "reference" in message and "secret row" not in message
