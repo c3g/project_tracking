@@ -12,7 +12,7 @@ from sqlalchemy import inspect as sa_inspect, select
 from sqlalchemy.exc import SQLAlchemyError
 
 # Local modules
-from .errors import DidNotFindError, RequestError
+from .errors import DidNotFindError, RequestError, error_reference
 from .utils import check_one_nucleic_acid_type, sample_nucleic_acid_types, to_enum
 from .sample_group import group_name_problem
 from .. import vocabulary as vb
@@ -85,8 +85,10 @@ def commit(session):
         session.commit()
     except SQLAlchemyError as error:
         session.rollback()
-        logger.error("Error: %s", error)
-        raise RequestError(f"Nothing was changed, the database refused the changes: {getattr(error, 'orig', error)}") from error
+        # The database's message can hold whole rows, SQL or names: it stays in the log
+        reference = error_reference()
+        logger.error("Database refused the changes, reference %s: %s", reference, error)
+        raise RequestError(f"Nothing was changed, the database refused the changes (logged, reference {reference}).") from error
 
 
 def check_edit(the_table, column, new_value, ids, session):

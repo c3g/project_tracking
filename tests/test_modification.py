@@ -1,5 +1,6 @@
 import copy
 import json
+import logging
 
 import pytest
 
@@ -197,3 +198,26 @@ def test_removed_readsets_keep_their_nucleic_acid_type(client, app, run_processi
     assert f"'Sample' '{rna_sample}' can't mix nucleic acid types" in error.value.message[0]
 
     assert modification(restore, rna_ids).status_code == 200
+
+
+def test_refused_commit_keeps_the_database_message_in_the_log(caplog):
+    """A save the database refuses says so with a log reference; its message (rows, SQL) stays in the log."""
+    from sqlalchemy.exc import IntegrityError
+    from project_tracking.db_actions import modification as mod
+
+    class Refusing:
+        rolled_back = False
+
+        def commit(self):
+            raise IntegrityError("UPDATE readset SET name=NULL", {}, Exception('null value in column "name" (secret row)'))
+
+        def rollback(self):
+            self.rolled_back = True
+
+    session = Refusing()
+    with caplog.at_level(logging.ERROR), pytest.raises(mod.RequestError) as refused:
+        mod.commit(session)
+    assert session.rolled_back
+    message = str(refused.value.to_dict())
+    assert "reference" in message and "secret row" not in message
+    assert any("secret row" in record.getMessage() for record in caplog.records)
