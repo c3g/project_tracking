@@ -233,6 +233,9 @@ def _check_shape(invalid, obj, shape, where, own):
     for key, sub in shape.get("lists", {}).items():
         items = obj.get(key)
         if items is None and sub.get("optional"):
+            if key in obj:
+                # An optional list sent as null is an empty list: the ingestion loops over it
+                obj[key] = []
             continue
         if not isinstance(items, list):
             invalid.append(f"{where} has no list '{key}'" + (f" (got {_shown(items)})." if key in obj else "."))

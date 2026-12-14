@@ -1364,3 +1364,18 @@ def test_a_json_query_that_isnt_an_object_is_refused(client, query):
     response = client.get(f'project/PROJ-JSON/specimens?json={query}')
     assert response.status_code == 400
     assert "must be a JSON object" in response.get_json()["DB_ACTION_ERROR"][0]
+
+
+def test_analysis_null_file_and_metric_lists_are_empty(client, run_processing_json, genpipes_json):
+    """An analysis job sending "file": null or "metric": null is a job without files or metrics, not a 500."""
+    project_name = run_processing_json[vb.PROJECT_NAME]
+    client.post(f'admin/create_project/{project_name}')
+    assert client.post(f'project/{project_name}/ingest_run_processing', data=json.dumps(run_processing_json)).status_code == 200
+    data = copy.deepcopy(genpipes_json)
+    for sample in data[vb.SAMPLE]:
+        for readset in sample[vb.READSET]:
+            for job in readset[vb.JOB]:
+                job[vb.FILE] = None
+                job[vb.METRIC] = None
+    response = client.post(f'project/{project_name}/ingest_analysis', data=json.dumps(data))
+    assert response.status_code == 200, response.get_json()
