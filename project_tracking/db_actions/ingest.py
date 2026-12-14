@@ -772,6 +772,27 @@ def move_location(location, file):
     return message + f"; 'File' {owner.id} is deprecated ({key} {file.id})."
 
 
+def _project_readset(session, project_id, readset_name):
+    """
+    The live readset named readset_name of the project, or DidNotFindError: a transfer or delivery never touches
+    another project's readset, even in the same database.
+    """
+    stmt = (
+        select(Readset)
+        .join(Readset.sample).join(Sample.specimen)
+        .where(
+            Readset.name == readset_name,
+            Readset.deprecated.is_(False),
+            Readset.deleted.is_(False),
+            Specimen.project_id == project_id,
+        )
+    )
+    readset = session.execute(stmt).scalar_one_or_none()
+    if not readset:
+        raise DidNotFindError(f"No 'Readset' with 'name' '{readset_name}' in this project")
+    return readset
+
+
 def ingest_transfer(project_id: str, ingest_data, session, check_readset_name=True):
     """Ingesting transfer"""
     if isinstance(ingest_data, (str, bytes)):
@@ -831,14 +852,7 @@ def ingest_transfer(project_id: str, ingest_data, session, check_readset_name=Tr
     readset_list = []
     for readset_json in ingest_data[vb.READSET]:
         readset_name = readset_json[vb.READSET_NAME]
-        stmt = select(Readset).where(
-            Readset.name == readset_name,
-            Readset.deprecated.is_(False),
-            Readset.deleted.is_(False)
-        )
-        readset = session.execute(stmt).scalar_one_or_none()
-        if not readset:
-            raise DidNotFindError(f"No 'Readset' with 'name' '{readset_name}'")
+        readset = _project_readset(session, project_id, readset_name)
         readset_list.append(readset)
         # Optional new state of the readset, checked by check_transfer_payload
         state = readset_json.get(vb.READSET_STATE)
@@ -1294,14 +1308,7 @@ def ingest_delivery(project_id: str, ingest_data, session, check_readset_name=Tr
     readset_list = []
     for readset_json in ingest_data[vb.READSET]:
         readset_name = readset_json[vb.READSET_NAME]
-        stmt = select(Readset).where(
-            Readset.name == readset_name,
-            Readset.deprecated.is_(False),
-            Readset.deleted.is_(False)
-        )
-        readset = session.execute(stmt).scalar_one_or_none()
-        if not readset:
-            raise DidNotFindError(f"No 'Readset' with 'name' '{readset_name}'")
+        readset = _project_readset(session, project_id, readset_name)
         readset_list.append(readset)
         for file_json in readset_json[vb.FILE]:
             src_uri = file_json[vb.SRC_LOCATION_URI]

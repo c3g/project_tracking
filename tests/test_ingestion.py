@@ -823,7 +823,7 @@ def test_transfer_unknown_readset(client, run_processing_json, transfer_json):
 
     response = client.post(f'project/{project_name}/ingest_transfer', data=json.dumps(data))
 
-    assert response.get_json()["DB_ACTION_ERROR"] == "No 'Readset' with 'name' 'UNKNOWN-READSET'"
+    assert response.get_json()["DB_ACTION_ERROR"] == "No 'Readset' with 'name' 'UNKNOWN-READSET' in this project"
 
 
 def test_delivery_unknown_readset(client, run_processing_json, delivery_json):
@@ -837,7 +837,7 @@ def test_delivery_unknown_readset(client, run_processing_json, delivery_json):
     response = client.post(f'project/{project_name}/ingest_delivery', data=json.dumps(data))
 
     assert response.status_code == 400
-    assert response.get_json()["DB_ACTION_ERROR"] == "No 'Readset' with 'name' 'UNKNOWN-READSET'"
+    assert response.get_json()["DB_ACTION_ERROR"] == "No 'Readset' with 'name' 'UNKNOWN-READSET' in this project"
 
 
 def test_run_processing_metric_without_value(client, run_processing_json):
@@ -1391,3 +1391,21 @@ def test_a_list_or_object_as_enum_value_is_refused(client, run_processing_json, 
     response = client.post(f'project/{project_name}/ingest_run_processing', data=json.dumps(data))
     assert response.status_code == 400
     assert any("invalid 'readset_state'" in error for error in response.get_json()["DB_ACTION_ERROR"])
+
+
+def test_transfer_and_delivery_never_touch_another_projects_readset(client, run_processing_json, transfer_json, delivery_json):
+    """Two projects in one database: a transfer or delivery under OTHER naming a readset of the first is refused."""
+    project_name = run_processing_json[vb.PROJECT_NAME]
+    client.post(f'admin/create_project/{project_name}')
+    client.post('admin/create_project/OTHER-PROJECT')
+    assert client.post(f'project/{project_name}/ingest_run_processing', data=json.dumps(run_processing_json)).status_code == 200
+    readset_name = transfer_json[vb.READSET][0][vb.READSET_NAME]
+    for route, payload in (("ingest_transfer", transfer_json), ("ingest_delivery", delivery_json)):
+        data = copy.deepcopy(payload)
+        data[vb.PROJECT_NAME] = "OTHER-PROJECT"
+        response = client.post(f'project/OTHER-PROJECT/{route}', data=json.dumps(data))
+        assert response.status_code == 400, route
+        assert "in this project" in str(response.get_json()["DB_ACTION_ERROR"]), route
+    # Under its own project the same transfer goes through
+    assert client.post(f'project/{project_name}/ingest_transfer', data=json.dumps(transfer_json)).status_code == 200
+    assert readset_name
