@@ -11,7 +11,8 @@
 #                                              project_tracking_moh), with the 3.1.6 API left running: times the copy
 #                                              on the real data before the day; drop that database afterwards
 # Run it in tmux: a copy of 5.8 GB outlives a dropped SSH session.
-set -euo pipefail
+# -E: the ERR trap also fires inside functions (psql_at, log), so a failure there still runs the recovery
+set -Eeuo pipefail
 
 SOURCE=oauth2-db
 ROLE=project_tracking_moh

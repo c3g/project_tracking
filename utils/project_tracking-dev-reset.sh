@@ -7,7 +7,8 @@
 #   ... --only project_tracking_cphi_dev     only that database (repeatable), e.g. to keep the prod copy in the MoH one
 # Projects are created afterwards by an admin: pt-cli admin create-project --name X --database <label>. To get MoH's
 # production data instead of an empty database, copy prod into the dev MoH database (runbook).
-set -euo pipefail
+# -E: the ERR trap also fires inside functions (psql_at, log), so a failure there still runs the recovery
+set -Eeuo pipefail
 
 DATABASES=(project_tracking_moh_dev project_tracking_cphi_dev)
 API_UNIT=podman-project_tracking-dev-api.service
