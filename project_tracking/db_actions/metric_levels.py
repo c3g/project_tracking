@@ -2,6 +2,7 @@
 Metrics of operations listed in the metric vocabulary (metrics.py): one live value per readset, sample or set of
 samples (the level, from the vocabulary), whatever the job; a newer job's value deprecates the older one.
 """
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
 from sqlalchemy import select
@@ -87,8 +88,10 @@ def store_metrics(pending, metrics, operation_name, session, force=False):
             problems.append(f"'Metric' '{name}' of {_subject(level, [r for r, _ in entries])} has different values "
                             f"in 'Job' {sorted(job.name for job in by_job)}: {values}.")
             continue
-        # The same value from several jobs of one payload: kept once, on the newest job
-        job = max(by_job, key=lambda j: j.stop)
+        # The same value from several jobs of one payload: kept once, on the newest job, with that job's flag,
+        # deliverable and details (its entries first: _store reads the first); a job without stop counts as oldest
+        job = max(by_job, key=lambda j: (j.stop is not None, j.stop or datetime.min))
+        entries = by_job[job] + [entry for other, job_entries in by_job.items() if other is not job for entry in job_entries]
         readsets = list(dict.fromkeys(readset for readset, _ in entries))
         live = _live(session, operation_name, name, level, readsets)
         metric_json = entries[0][1]

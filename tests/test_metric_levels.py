@@ -322,3 +322,17 @@ def test_rerun_finding_the_same_value_is_a_new_row(not_app_db, project_id):
     db_actions.ingest_analysis(project_id, rerun, not_app_db)
     assert _metric_jobs(not_app_db, "total_fragments") == [("55", True, "2026-11-20 10:00:00", 3),
                                                            ("55", False, "2026-11-22 10:00:00", 3)]
+
+
+def test_same_value_from_two_jobs_keeps_the_newest_jobs_flag(not_app_db, project_id):
+    """One payload, two jobs, the same value: kept once, on the newest job, with that job's flag and deliverable."""
+    payload = _payload("oncoanalyser", [("qsee.old", {DT: [("purity", "0.5")]}), ("qsee.new", {DT: [("purity", "0.5")]})])
+    for readset in payload[vb.SAMPLE][0][vb.READSET]:
+        for job in readset[vb.JOB]:
+            newest = job[vb.JOB_NAME] == "qsee.new"
+            job[vb.JOB_STOP] = "2026-11-20 12:00:00" if newest else "2026-11-20 10:00:00"
+            job[vb.METRIC][0][vb.METRIC_FLAG] = "WARNING" if newest else "PASS"
+            job[vb.METRIC][0][vb.METRIC_DELIVERABLE] = newest
+    db_actions.ingest_analysis(project_id, payload, not_app_db)
+    metric = not_app_db.execute(select(model.Metric).where(model.Metric.name == "purity")).scalar_one()
+    assert (metric.job.name, metric.flag.value, metric.deliverable) == ("qsee.new", "WARNING", True)
