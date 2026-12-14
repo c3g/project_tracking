@@ -248,3 +248,16 @@ def test_a_job_of_another_pipeline_is_never_reused(not_app_db, genpipes_json, pr
     db_actions.ingest_analysis(project, other, not_app_db)
 
     assert len(jobs_named(not_app_db, "amber")) == 2
+
+
+def test_an_older_pending_payload_keeps_a_finished_operation_completed(not_app_db, genpipes_json, project):
+    """A PENDING payload of a job that has finished since, sent again: the job and its operation stay COMPLETED."""
+    send(not_app_db, project, genpipes_json, "run 1", [("amber", T1, T2, [0], [("amber/amber.version", A)])])
+    pending = launch(genpipes_json, "run 1", [("amber", None, None, [0], [])])
+    for readset in pending[vb.SAMPLE][0][vb.READSET]:
+        for job in readset[vb.JOB]:
+            job[vb.JOB_STATUS] = "PENDING"
+    db_actions.ingest_analysis(project, pending, not_app_db)
+
+    [job] = jobs_named(not_app_db, "amber")
+    assert (job.status.value, job.operation.status.value) == ("COMPLETED", "COMPLETED")

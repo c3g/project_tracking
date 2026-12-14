@@ -433,12 +433,17 @@ def analysis_operation_status(ingest_data):
     """
     if ingest_data.get(vb.OPERATION_STATUS):
         return StatusEnum(ingest_data[vb.OPERATION_STATUS])
-    statuses = {
+    return status_of_jobs({
         job_json.get(vb.JOB_STATUS)
         for sample_json in ingest_data[vb.SAMPLE]
         for readset_json in sample_json[vb.READSET]
         for job_json in readset_json[vb.JOB]
-    } - {None, ""}
+    })
+
+
+def status_of_jobs(statuses):
+    """The operation status the job statuses (values) give, see analysis_operation_status."""
+    statuses = set(statuses) - {None, ""}
     if StatusEnum.RUNNING.value in statuses:
         return StatusEnum.RUNNING
     if statuses & {StatusEnum.FAILED.value, StatusEnum.OUT_OF_MEMORY.value, StatusEnum.CANCELLED.value}:
@@ -1122,6 +1127,7 @@ def ingest_analysis(project_id: str, ingest_data, session):
     reported_files = {}
     cached_jobs = set()
     jobs_with_status = 0
+    effective_statuses = set()
     if not ingest_data[vb.SAMPLE]:
         raise RequestError("No 'Sample' found, this json won't be ingested.")
     for sample_json in ingest_data[vb.SAMPLE]:
@@ -1170,6 +1176,8 @@ def ingest_analysis(project_id: str, ingest_data, session):
                     elif warning:
                         ret["DB_ACTION_WARNING"].append(warning)
                     jobs_with_status += 1
+                    # The job's status once stored: an older payload sent again doesn't move a finished job back
+                    effective_statuses.add(job.status.value)
                     if readset not in job.readsets:
                         job.readsets.append(readset)
                     for file_json in job_json.get(vb.FILE) or []:
@@ -1208,6 +1216,9 @@ def ingest_analysis(project_id: str, ingest_data, session):
 
     if not jobs_with_status:
         raise RequestError("No 'Job' has a status, this json won't be ingested.")
+    if not ingest_data.get(vb.OPERATION_STATUS):
+        # From the jobs as stored, not as sent: a replayed PENDING payload of a finished job keeps it COMPLETED
+        operation.status = status_of_jobs(effective_statuses)
     if cached_jobs:
         ret["DB_ACTION_WARNING"].append(
             f"{len(cached_jobs)} job(s) are the same tasks (name, status, start and stop) as jobs of earlier "
