@@ -29,6 +29,17 @@ def group_name_problem(name):
     return None
 
 
+def _name_list(value, key):
+    """
+    The names in value: a list of names, or one name or comma-separated names as text; RequestError otherwise.
+    """
+    if isinstance(value, str):
+        return [n.strip() for n in value.split(",") if n.strip()]
+    if isinstance(value, list) and all(isinstance(n, str) for n in value):
+        return value
+    raise RequestError(message=f"'{key}' must be a name or a list of names, got {value!r}.")
+
+
 def _group_by_name(session, name):
     return session.execute(select(SampleGroup).where(SampleGroup.name == name)).scalar_one_or_none()
 
@@ -64,7 +75,8 @@ def check_sample_groups(ingest_data, session):
                     invalid.append(f"'Sample' '{sample_json[vb.SAMPLE_NAME]}': {problem}")
                 else:
                     group_specimens.setdefault(name, {}).setdefault(specimen_json[vb.SPECIMEN_NAME], []).append(sample_json[vb.SAMPLE_NAME])
-            sample_json[vb.SAMPLE_GROUP_NAME] = list(dict.fromkeys(names))
+            # Only names are kept: a list or object in the list is refused above, and isn't hashable
+            sample_json[vb.SAMPLE_GROUP_NAME] = list(dict.fromkeys(n for n in names if isinstance(n, str)))
 
     for name, specimens in group_specimens.items():
         group = _group_by_name(session, name)
@@ -137,11 +149,11 @@ def sample_groups(project_id, digest_data, session):
     stmt = select(SampleGroup).join(SampleGroup.specimen).where(Specimen.project_id == project_id).order_by(SampleGroup.id)
     digest_data = digest_data or {}
     if digest_data.get(vb.SPECIMEN_NAME):
-        stmt = stmt.where(Specimen.name.in_(digest_data[vb.SPECIMEN_NAME]))
+        stmt = stmt.where(Specimen.name.in_(_name_list(digest_data[vb.SPECIMEN_NAME], vb.SPECIMEN_NAME)))
     if digest_data.get(vb.SAMPLE_GROUP_NAME):
-        stmt = stmt.where(SampleGroup.name.in_(digest_data[vb.SAMPLE_GROUP_NAME]))
+        stmt = stmt.where(SampleGroup.name.in_(_name_list(digest_data[vb.SAMPLE_GROUP_NAME], vb.SAMPLE_GROUP_NAME)))
     if digest_data.get(vb.SAMPLE_NAME):
-        stmt = stmt.where(SampleGroup.samples.any(Sample.name.in_(digest_data[vb.SAMPLE_NAME])))
+        stmt = stmt.where(SampleGroup.samples.any(Sample.name.in_(_name_list(digest_data[vb.SAMPLE_NAME], vb.SAMPLE_NAME))))
     groups = session.execute(stmt).scalars().all()
     return {"DB_ACTION_OUTPUT": [group_to_json(group) for group in groups]}
 
@@ -154,8 +166,8 @@ def edit_sample_group(project_id, ingest_data, session):
     """
     ret = {"DB_ACTION_WARNING": [], "DB_ACTION_OUTPUT": []}
     name = ingest_data.get(vb.SAMPLE_GROUP_NAME)
-    to_add = ingest_data.get(vb.SAMPLE_GROUP_ADD) or []
-    to_remove = ingest_data.get(vb.SAMPLE_GROUP_REMOVE) or []
+    to_add = _name_list(ingest_data.get(vb.SAMPLE_GROUP_ADD) or [], vb.SAMPLE_GROUP_ADD)
+    to_remove = _name_list(ingest_data.get(vb.SAMPLE_GROUP_REMOVE) or [], vb.SAMPLE_GROUP_REMOVE)
     if not (to_add or to_remove):
         raise RequestError(message=f"Nothing to do: give '{vb.SAMPLE_GROUP_ADD}' and/or '{vb.SAMPLE_GROUP_REMOVE}'.")
 

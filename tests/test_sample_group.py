@@ -186,3 +186,23 @@ def test_curate_sample_drops_its_memberships(client, run_processing_json):
         "modification": [{"table": "Sample", "id": [samples[0]["id"]]}], "cascade_down": True})
     assert response.status_code == 200
     assert _groups(client, project_name, {"sample_group_name": [CM_GROUP]})[0]["sample_name"] == sorted([CM_TUMOUR, CM_NORMAL])
+
+
+def test_malformed_group_lists_and_filters_are_400(client, run_processing_json):
+    """An object in a group name list, a malformed add/remove or filter: a 400 naming it, never a 500."""
+    project_name = run_processing_json[vb.PROJECT_NAME]
+    data = copy.deepcopy(run_processing_json)
+    _sample(data, CM_TUMOUR)[vb.SAMPLE_GROUP_NAME] = [{}, ["nested"]]
+    errors = _ingest(client, data)["DB_ACTION_ERROR"]
+    assert any(f"'Sample' '{CM_TUMOUR}': 'sample_group_name' {{}} is invalid" in e for e in errors)
+
+    assert "DB_ACTION_ERROR" not in _ingest(client, copy.deepcopy(run_processing_json))
+    for payload in ({"add": {"name": CM_TUMOUR}}, {"add": [[CM_TUMOUR]]}, {"remove": 3}):
+        response = client.post(f'project/{project_name}/sample_group',
+                               data=json.dumps({"sample_group_name": CM_GROUP, **payload}))
+        assert response.status_code == 400, payload
+        assert "must be a name or a list of names" in str(response.get_json()["DB_ACTION_ERROR"])
+    # Text filters read as comma-separated names, like the other listings; other types are a 400
+    assert client.get(f'project/{project_name}/sample_groups?json={json.dumps({"sample_name": CM_TUMOUR + ",x"})}').status_code == 200
+    response = client.get(f'project/{project_name}/sample_groups?json={json.dumps({"specimen_name": {"a": 1}})}')
+    assert response.status_code == 400
