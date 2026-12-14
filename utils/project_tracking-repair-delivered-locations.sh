@@ -10,7 +10,8 @@
 #   - move: one of the files without location was delivered last, and it is the newest file. The key goes to it; the
 #     other files without location, and the previous owner unless it keeps another live location, are deprecated.
 #   - review: nothing changes when the file delivered last is older than the owner (an older run delivered over a newer
-#     one?), or a file of the group has the same name in several keys. They are listed in the review CSV.
+#     one?), a file of the group has the same name in several keys, a delivery time is unknown or tied (no job stop),
+#     or the owner or its key is already deprecated. They are listed in the review CSV.
 # A deprecated file gets extra_metadata duplicate_of (same md5sum) or superseded_by (different or unknown md5sum) set to
 # the key's owner, and repair = "issue #81". This is what the 4.0.0 ingest now does.
 # It holds the API's write lock (database.WRITE_LOCK_KEY) for its whole transaction: API writes to the database wait.
@@ -43,15 +44,17 @@ SELECT f.id, f.name, f.md5sum, f.creation FROM file f
 WHERE f.state = 'DELIVERED' AND NOT f.deleted AND NOT f.deprecated
   AND NOT EXISTS (SELECT 1 FROM location l WHERE l.file_id = f.id AND NOT l.deleted);
 
--- Last delivery of each file
+-- Last delivery of each file: the job's stop only (an unknown stop says nothing about which upload was last)
 CREATE TEMP TABLE delivered ON COMMIT DROP AS
-SELECT jf.file_id, max(coalesce(j.stop, j.start, j.creation)) AS at
+SELECT jf.file_id, max(j.stop) AS at
 FROM job_file jf JOIN job j ON j.id = jf.job_id JOIN operation op ON op.id = j.operation_id
 WHERE op.name = 'delivery' GROUP BY jf.file_id;
 
--- A live bucket key, its owner and an orphan of the same name sharing a readset with the owner
+-- A live bucket key, its owner and an orphan of the same name sharing a readset with the owner; retired: the owner
+-- or the key is deprecated
 CREATE TEMP TABLE pair ON COMMIT DROP AS
-SELECT DISTINCT l.id AS location_id, l.uri, w.id AS owner_id, o.id AS orphan_id
+SELECT DISTINCT l.id AS location_id, l.uri, w.id AS owner_id, o.id AS orphan_id,
+       (w.deprecated OR l.deprecated) AS retired
 FROM orphan o
 JOIN readset_file ra ON ra.file_id = o.id
 JOIN readset_file rb ON rb.readset_id = ra.readset_id AND rb.file_id <> o.id
@@ -64,14 +67,19 @@ WITH ranked AS (
     SELECT p.*, row_number() OVER (PARTITION BY p.location_id
                                    ORDER BY d.at DESC NULLS LAST, o.creation DESC, o.id DESC) AS rank,
            count(*) OVER (PARTITION BY p.location_id) AS orphans,
-           count(*) OVER (PARTITION BY p.orphan_id) AS keys
+           count(*) OVER (PARTITION BY p.orphan_id) AS keys,
+           count(*) OVER (PARTITION BY p.location_id, d.at) AS same_time,
+           bool_or(d.at IS NULL) OVER (PARTITION BY p.location_id) AS unknown_time
     FROM pair p JOIN orphan o ON o.id = p.orphan_id LEFT JOIN delivered d ON d.file_id = p.orphan_id
 )
 SELECT r.location_id, r.uri, r.owner_id, r.orphan_id AS new_id, r.orphans,
        w.creation AS owner_created, dw.at AS owner_delivered, o.creation AS new_created, dn.at AS new_delivered,
        CASE WHEN EXISTS (SELECT 1 FROM ranked x WHERE x.location_id = r.location_id AND x.keys > 1)
                 THEN 'review: a file of the group has the same name in several keys'
-            WHEN dn.at IS NOT NULL AND dw.at IS NOT NULL AND dn.at <= dw.at THEN 'supersede'
+            WHEN r.retired THEN 'review: the key or its owner is already deprecated'
+            WHEN r.unknown_time OR dw.at IS NULL THEN 'review: a delivery time is unknown'
+            WHEN r.same_time > 1 OR dn.at = dw.at THEN 'review: delivery times are tied'
+            WHEN dn.at < dw.at THEN 'supersede'
             WHEN o.creation < w.creation THEN 'review: the file delivered last is older than the owner'
             ELSE 'move' END AS decision
 FROM ranked r
