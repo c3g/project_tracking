@@ -42,7 +42,9 @@ dependencies = [
     "gunicorn>=20.1.0",
     "marshmallow",
     "marshmallow-sqlalchemy",
-    "apispec>=6.10"
+    "apispec>=6.10",
+    # auth.py imports it in every AUTH_MODE (the OPA calls)
+    "requests",
 ]
 
 [project.urls]

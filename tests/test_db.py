@@ -162,6 +162,7 @@ def test_project_in_two_databases_is_refused():
 
 
 def test_unreadable_database_is_a_503_only_when_the_project_is_found_nowhere():
+    pytest.importorskip("psycopg2", reason="an unreachable PostgreSQL database needs its driver (postgres extra)")
     with _tmp_db() as default_uri:
         missing = "postgresql+psycopg2://someone:s3cret@127.0.0.1:1/project_tracking_missing?connect_timeout=2"
         app = _make_app(default_uri, [missing])
@@ -485,6 +486,7 @@ def _project_names(db_uri):
 
 def test_admin_databases_lists_every_database_with_its_projects():
     """Labels to give create_project, empty databases included; an unreadable one is named, without credentials."""
+    pytest.importorskip("psycopg2", reason="an unreachable PostgreSQL database needs its driver (postgres extra)")
     with _tmp_db() as default_uri, _tmp_db() as empty_uri:
         missing = "postgresql+psycopg2://someone:s3cret@127.0.0.1:1/project_tracking_missing?connect_timeout=2"
         app = _make_app(default_uri, [empty_uri, missing])
