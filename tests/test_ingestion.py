@@ -903,6 +903,9 @@ def test_accepted_write_warnings_are_logged(client, monkeypatch, caplog, run_pro
     assert any("not_in_the_vocabulary" in w for w in warnings)
     lines = [record.getMessage() for record in caplog.records if record.name == "app.access"]
     assert any("ingest_run_processing 200 accepted with" in line and "not_in_the_vocabulary" in line for line in lines)
+    # Rows found again are said to the caller only: they would fill the log on nearly every write
+    assert any("informations will be attached" in w for w in warnings)
+    assert not any("informations will be attached" in line for line in lines)
 
 
 def _first(data, *keys):

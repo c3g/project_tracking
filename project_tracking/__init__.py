@@ -60,6 +60,11 @@ def _load_prefixed_file_env(app, prefix="C3G"):
 
 # Warnings of one accepted write logged in full; the rest only counted (the caller gets them all)
 MAX_LOGGED_WARNINGS = 20
+# Warnings that only say a row was found again, on nearly every write: not logged, the others would drown in them
+INFORMATIONAL_WARNINGS = (
+    "already exists, informations will be attached to this one.",
+    "are the same tasks (name, status, start and stop) as jobs of earlier operations",
+)
 
 # Query-level database failures named in the response; any other driver message stays in the log
 _KNOWN_DB_FAILURES = (
@@ -262,8 +267,9 @@ def create_app(test_config=None):
         # Writes only: a GET listing can be tens of MB, too costly to parse again here.
         elif request.method != 'GET' and response.is_json and not response.is_streamed:
             warnings = (response.get_json(silent=True) or {}).get('DB_ACTION_WARNING')
+            warnings = [w for w in (warnings if isinstance(warnings, list) else [warnings] if warnings else [])
+                        if not any(text in str(w) for text in INFORMATIONAL_WARNINGS)]
             if warnings:
-                warnings = warnings if isinstance(warnings, list) else [warnings]
                 logger.warning(
                     "%s %s %s accepted with %d warning(s): %s%s [project=%s user=%s]",
                     request.method, request.path, response.status_code, len(warnings),
