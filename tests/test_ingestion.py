@@ -1379,3 +1379,15 @@ def test_analysis_null_file_and_metric_lists_are_empty(client, run_processing_js
                 job[vb.METRIC] = None
     response = client.post(f'project/{project_name}/ingest_analysis', data=json.dumps(data))
     assert response.status_code == 200, response.get_json()
+
+
+@pytest.mark.parametrize("state", [["VALID"], {"state": "VALID"}])
+def test_a_list_or_object_as_enum_value_is_refused(client, run_processing_json, state):
+    """An enum given as a list or an object is a 400 naming the value, not a 500."""
+    project_name = run_processing_json[vb.PROJECT_NAME]
+    client.post(f'admin/create_project/{project_name}')
+    data = copy.deepcopy(run_processing_json)
+    _readsets(data)[0][vb.READSET_STATE] = state
+    response = client.post(f'project/{project_name}/ingest_run_processing', data=json.dumps(data))
+    assert response.status_code == 400
+    assert any("invalid 'readset_state'" in error for error in response.get_json()["DB_ACTION_ERROR"])

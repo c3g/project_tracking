@@ -26,7 +26,8 @@ def check_enum(errors, enum_class, value, key, entity, name, optional=False):
     """
     if optional and value is None:
         return
-    if value not in {member.value for member in enum_class}:
+    # A list or object can't be an enum value (and isn't hashable): refused like any other wrong value
+    if not isinstance(value, (str, int, float, bool, type(None))) or value not in {member.value for member in enum_class}:
         errors.append(
             f"'{entity}' '{name}' has an invalid '{key}' {value!r}: expected one of {enum_values(enum_class)}."
         )
