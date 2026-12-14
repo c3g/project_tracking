@@ -336,3 +336,14 @@ def test_same_value_from_two_jobs_keeps_the_newest_jobs_flag(not_app_db, project
     db_actions.ingest_analysis(project_id, payload, not_app_db)
     metric = not_app_db.execute(select(model.Metric).where(model.Metric.name == "purity")).scalar_one()
     assert (metric.job.name, metric.flag.value, metric.deliverable) == ("qsee.new", "WARNING", True)
+
+
+def test_an_older_payload_sent_again_adds_no_row(not_app_db, project_id):
+    """An older job's value, deprecated by a newer one, sent again: the same deprecated row, nothing added."""
+    older = _payload("oncoanalyser", [("qsee.DT", {DT: [("purity", "0.4")]})], stop="2026-11-20 10:00:00")
+    newer = _payload("oncoanalyser", [("qsee.DT", {DT: [("purity", "0.5")]})], stop="2026-11-21 10:00:00")
+    newer[vb.OPERATION_CMD_LINE] = "oncoanalyser run 2"
+    db_actions.ingest_analysis(project_id, copy.deepcopy(older), not_app_db)
+    db_actions.ingest_analysis(project_id, newer, not_app_db)
+    db_actions.ingest_analysis(project_id, copy.deepcopy(older), not_app_db)
+    assert [(value, deprecated) for value, _, deprecated, _ in _metrics(not_app_db, "purity")] == [("0.4", True), ("0.5", False)]

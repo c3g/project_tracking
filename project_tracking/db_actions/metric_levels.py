@@ -190,8 +190,13 @@ def _store(session, job, name, level, entry, entries, readsets, live):
     value = None if metric_json.get(vb.METRIC_VALUE) is None else str(metric_json[vb.METRIC_VALUE])
     subject = _subject(level, readsets)
 
-    for metric in live:
-        if metric.job_id == job.id and _comparable(metric.value) == _comparable(value):
+    # This job's own row for this subject, live or deprecated by a newer job: sent again, it is the same result
+    # (a deprecated one stays deprecated, no second row is added)
+    own = session.execute(
+        select(Metric).where(Metric.job_id == job.id, Metric.name == name, Metric.deleted.is_(False))
+    ).scalars()
+    for metric in own:
+        if _comparable(metric.value) == _comparable(value) and any(r in metric.readsets for r in readsets):
             metric.readsets.extend(r for r in readsets if r not in metric.readsets)
             return None
 
