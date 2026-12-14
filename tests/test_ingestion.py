@@ -1409,3 +1409,16 @@ def test_transfer_and_delivery_never_touch_another_projects_readset(client, run_
     # Under its own project the same transfer goes through
     assert client.post(f'project/{project_name}/ingest_transfer', data=json.dumps(transfer_json)).status_code == 200
     assert readset_name
+
+
+def test_analysis_never_touches_another_projects_sample(client, run_processing_json, genpipes_json):
+    """Two projects in one database: an analysis under OTHER naming a sample of the first is refused."""
+    project_name = run_processing_json[vb.PROJECT_NAME]
+    client.post(f'admin/create_project/{project_name}')
+    client.post('admin/create_project/OTHER-PROJECT')
+    assert client.post(f'project/{project_name}/ingest_run_processing', data=json.dumps(run_processing_json)).status_code == 200
+    data = copy.deepcopy(genpipes_json)
+    data[vb.PROJECT_NAME] = "OTHER-PROJECT"
+    response = client.post('project/OTHER-PROJECT/ingest_analysis', data=json.dumps(data))
+    assert response.status_code == 400
+    assert "in this project" in str(response.get_json()["DB_ACTION_ERROR"])

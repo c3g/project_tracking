@@ -1131,14 +1131,16 @@ def ingest_analysis(project_id: str, ingest_data, session):
     if not ingest_data[vb.SAMPLE]:
         raise RequestError("No 'Sample' found, this json won't be ingested.")
     for sample_json in ingest_data[vb.SAMPLE]:
+        # The project's own sample: its readsets are then the project's too (they must belong to it, checked below)
         stmt = (
             select(Sample)
-            .where(Sample.deprecated.is_(False), Sample.deleted.is_(False))
+            .join(Sample.specimen)
+            .where(Sample.deprecated.is_(False), Sample.deleted.is_(False), Specimen.project_id == project_id)
             .where(Sample.name == sample_json[vb.SAMPLE_NAME])
         )
         sample = session.execute(stmt).scalar_one_or_none()
         if not sample:
-            raise DidNotFindError(f"No Sample named '{sample_json[vb.SAMPLE_NAME]}'")
+            raise DidNotFindError(f"No Sample named '{sample_json[vb.SAMPLE_NAME]}' in this project")
         for readset_json in sample_json[vb.READSET]:
             stmt = (
                 select(Readset)
