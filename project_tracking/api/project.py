@@ -1041,15 +1041,15 @@ def locations(project_id, location_id=None, digest_data=None):
     """
     # Don't serialize relationships by default aka when requesting all locations
     include_relationships = False
+    uri_condition = None
     # Read digest_data for filtering
     if digest_data:
         project_id = resolve_project_scope(project_id, digest_data)
         location_uri = digest_data.get("location_uri")
         include_relationships = bool(digest_data.get("include_relationships", False))
         if location_uri:
-            names = parse_names(location_uri)
-            ids = db_actions.uri_to_id("Location", names)
-            location_id = ids
+            uri_condition = db_actions.uri_filter("Location", parse_names(location_uri))
+            include_relationships = True
 
     # Unroll the IDs if they are provided as strings or lists
     try:
@@ -1074,6 +1074,7 @@ def locations(project_id, location_id=None, digest_data=None):
         location_id=location_id,
         include_relationships=include_relationships,
         load_relationships=include_relationships,
+        uri_condition=uri_condition,
         **page,
         )
 

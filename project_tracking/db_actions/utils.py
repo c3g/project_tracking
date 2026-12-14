@@ -133,6 +133,17 @@ def _classify_explicit_regex(pattern):
 
 def _resolve_ids(the_class, column, values, session, model_class, attribute_label):
     """Resolve IDs from mixed exact values and optional explicit regex values."""
+    stmt = select(the_class.id).where(_match_predicate(column, values, model_class, attribute_label))
+    ids = session.execute(stmt).scalars().all()
+
+    if not ids:
+        raise DidNotFindError(table=model_class, attribute=attribute_label, query=", ".join(values if isinstance(values, list) else [values]))
+
+    return ids
+
+
+def _match_predicate(column, values, model_class, attribute_label):
+    """The condition on column for mixed exact values and optional explicit regex values ('r:...')."""
     if isinstance(values, str):
         values = [values]
 
@@ -174,14 +185,7 @@ def _resolve_ids(the_class, column, values, session, model_class, attribute_labe
 
     if not predicates:
         raise DidNotFindError(table=model_class, attribute=attribute_label, query=", ".join(values))
-
-    stmt = select(the_class.id).where(or_(*predicates))
-    ids = session.execute(stmt).scalars().all()
-
-    if not ids:
-        raise DidNotFindError(table=model_class, attribute=attribute_label, query=", ".join(values))
-
-    return ids
+    return or_(*predicates)
 
 def name_to_id(model_class, name, session=None):
     """
@@ -241,6 +245,20 @@ def uri_to_id(model_class, uri, session=None):
 
     the_class = getattr(model, model_class)
     return _resolve_ids(the_class, the_class.uri, uri, session, model_class, "uri")
+
+def uri_filter(model_class, uri, session=None):
+    """
+    The condition selecting the rows of model_class whose uri matches uri (as uri_to_id), for a paged query to apply
+    itself instead of an IN list of every matching id; DidNotFindError when no row matches.
+    """
+    if session is None:
+        session = database.get_session()
+    the_class = getattr(model, model_class)
+    condition = _match_predicate(the_class.uri, uri, model_class, "uri")
+    if session.execute(select(the_class.id).where(condition).limit(1)).first() is None:
+        raise DidNotFindError(table=model_class, attribute="uri", query=", ".join(uri if isinstance(uri, list) else [uri]))
+    return condition
+
 
 def select_all_projects():
     """

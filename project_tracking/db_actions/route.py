@@ -235,7 +235,7 @@ def files(project_id, session, deliverable=None, specimen_id=None, sample_id=Non
     return ret
 
 def locations(project_id, session, file_id=None, location_id=None, deprecated=False, deleted=False,
-              load_relationships=True, limit=None, after_id=None):
+              load_relationships=True, limit=None, after_id=None, uri_condition=None):
     """
     Fetching all locations that are linked to file. load_relationships loads each location's file, readsets,
     samples and specimens (for readset_ids, sample_ids, specimen_ids); without it only the locations are loaded,
@@ -271,6 +271,9 @@ def locations(project_id, session, file_id=None, location_id=None, deprecated=Fa
         if isinstance(location_id, int):
             location_id = [location_id]
         stmt = stmt.where(Location.id.in_(location_id))
+    if uri_condition is not None:
+        # In the paged query itself: a broad regex never builds a list of millions of ids
+        stmt = stmt.where(uri_condition)
 
     result, ret["next_after_id"] = page(session, stmt, Location, limit, after_id)
 

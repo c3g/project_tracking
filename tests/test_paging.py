@@ -104,3 +104,15 @@ def test_after_the_last_id_is_an_empty_last_page(listed):
     last = get(listed, "files").json["DB_ACTION_OUTPUT"][-1]["id"]
     reply = get(listed, "files", {"limit": 5, "after_id": last}).json
     assert reply["DB_ACTION_OUTPUT"] == [] and reply["next_after_id"] is None
+
+
+def test_locations_by_uri_regex_are_paged(listed):
+    """A location_uri regex is applied inside each page's query: pages give the same locations as the whole listing."""
+    # A "contains" pattern (LIKE), so it runs on SQLite too; a full regex uses PostgreSQL's ~
+    query = {"location_uri": "r:/out_1"}
+    whole = get(listed, "locations", query).json
+    ids = [row["id"] for row in whole["DB_ACTION_OUTPUT"]]
+    assert len(ids) == 2 and all(row["uri"].endswith("/out_1.bam") for row in whole["DB_ACTION_OUTPUT"])
+    assert all_pages(listed, "locations", 1, query)[0] == ids
+    # Nothing matching is still a refusal, as before
+    assert get(listed, "locations", {"location_uri": "r:^nowhere/.*"}).status_code != 200
