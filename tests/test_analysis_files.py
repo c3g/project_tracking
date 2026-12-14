@@ -276,3 +276,23 @@ def test_a_later_copy_doesnt_make_a_newer_output_look_older(not_app_db, genpipes
     send(not_app_db, project, genpipes_json, "run 2", [("star", T1, T3, [0], [("star/S.bam", B)])])
 
     assert [(md5sum, deprecated) for md5sum, deprecated, _ in files_at(not_app_db, "star/S.bam")] == [(A, True), (B, False)]
+
+
+def test_a_file_reported_again_takes_the_deliverable_flag_and_metadata_sent(not_app_db, genpipes_json, project):
+    """Same path and content, now sent deliverable with metadata: the file is updated (a warning says so); not sent: kept."""
+    task = ("amber", T1, T2, [0], [("amber/amber.version", A)])
+    send(not_app_db, project, genpipes_json, "run 1", [task])
+    again = launch(genpipes_json, "run 1", [task])
+    for readset in again[vb.SAMPLE][0][vb.READSET]:
+        for job in readset[vb.JOB]:
+            for file_json in job[vb.FILE]:
+                file_json[vb.FILE_DELIVERABLE] = True
+                file_json[vb.FILE_EXTRA_METADATA] = {"panel": "v2"}
+    result = db_actions.ingest_analysis(project, again, not_app_db)
+
+    [file] = not_app_db.execute(select(model.File).where(model.File.name == "amber.version")).scalars()
+    assert (file.deliverable, file.extra_metadata) == (True, {"panel": "v2"})
+    assert any("deliverable changed from False to True" in w for w in result["DB_ACTION_WARNING"])
+    # A payload that doesn't send them leaves them as they are
+    send(not_app_db, project, genpipes_json, "run 1", [task])
+    assert (file.deliverable, file.extra_metadata) == (True, {"panel": "v2"})

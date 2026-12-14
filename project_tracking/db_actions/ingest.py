@@ -1041,6 +1041,16 @@ def store_analysis_files(reported, session):
                 warnings.append(f"'File' {holder.id} at '{uri}': same content, renamed '{holder.name}' to "
                                 f"'{entry['name']}'.")
                 holder.name, holder.type = entry["name"], file_type(entry["name"])
+            if file is holder:
+                # What the payload says of the file, when it says it: a file reported again as deliverable is delivered
+                if vb.FILE_DELIVERABLE in entry["file_json"] and holder.deliverable != bool(entry["deliverable"]):
+                    warnings.append(f"'File' {holder.id} '{holder.name}' at '{uri}': deliverable changed from "
+                                    f"{holder.deliverable} to {bool(entry['deliverable'])}.")
+                    holder.deliverable = bool(entry["deliverable"])
+                sent = entry["file_json"].get(vb.FILE_EXTRA_METADATA)
+                if isinstance(sent, dict) and sent:
+                    # Merged: keys the API set (e.g. superseded_by) or an earlier payload sent stay
+                    holder.extra_metadata = {**(holder.extra_metadata or {}), **sent}
         if file is None:
             file = File(name=entry["name"], type=file_type(entry["name"]), md5sum=md5sum,
                         deliverable=entry["deliverable"], readsets=list(entry["readsets"]), jobs=list(entry["jobs"]))
