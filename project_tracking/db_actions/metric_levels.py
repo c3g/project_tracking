@@ -183,8 +183,8 @@ def _live(session, operation_name, name, level, readsets):
 
 def _store(session, job, name, level, entry, entries, readsets, live):
     metric_json = entries[0][1]
-    # Metric.value is text: compare as text, or a number sent again would look like a new value
-    value = str(metric_json[vb.METRIC_VALUE])
+    # Metric.value is text: compare as text, or a number sent again would look like a new value; no value stays null
+    value = None if metric_json.get(vb.METRIC_VALUE) is None else str(metric_json[vb.METRIC_VALUE])
     subject = _subject(level, readsets)
 
     for metric in live:

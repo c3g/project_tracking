@@ -194,7 +194,7 @@ def _flag(payload, flag):
     return payload
 
 
-@pytest.mark.parametrize("value", ["", "-nan", "NaN"])
+@pytest.mark.parametrize("value", ["", "-nan", "NaN", None])
 def test_metric_without_value_needs_a_flag_explaining_it(not_app_db, project_id, value):
     """No value is a result with MISSING, FAILED or NOT_APPLICABLE; with PASS, WARNING or no flag it isn't stored."""
     payload = _flag(_payload("oncoanalyser", [("qsee.DT", {DT: [("purity", value)]})]), "PASS")
@@ -202,6 +202,10 @@ def test_metric_without_value_needs_a_flag_explaining_it(not_app_db, project_id,
     assert any("'Metric' 'purity' of 'Job' 'qsee.DT' has no value" in w and "not stored" in w
                for w in ret["DB_ACTION_WARNING"])
     assert _metrics(not_app_db, "purity") == []
+    payload = _flag(_payload("oncoanalyser", [("qsee.DT", {DT: [("purity", value)]})]), "FAILED")
+    db_actions.ingest_analysis(project_id, payload, not_app_db)
+    assert _metrics(not_app_db, "purity") == [(value, "SAMPLE", False, READSETS[DT])]
+    # The same payload again: the stored missing value is no value either (None isn't stored as the text 'None')
     payload = _flag(_payload("oncoanalyser", [("qsee.DT", {DT: [("purity", value)]})]), "FAILED")
     db_actions.ingest_analysis(project_id, payload, not_app_db)
     assert _metrics(not_app_db, "purity") == [(value, "SAMPLE", False, READSETS[DT])]
