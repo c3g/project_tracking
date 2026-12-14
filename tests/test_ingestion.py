@@ -1343,3 +1343,24 @@ def test_metric_extra_metadata_keeps_the_details(not_app_db, run_processing_json
     stored = not_app_db.execute(select(model.Metric).where(model.Metric.name == "other_sample_match")).scalars().one()
     assert (stored.value, stored.extra_metadata) == ("1", matches)
     assert not any("other_sample_match" in w for w in result["DB_ACTION_WARNING"])
+
+
+@pytest.mark.parametrize("body", ["[1]", "null", "\"text\"", "3"])
+def test_a_body_that_isnt_a_json_object_is_refused(client, body):
+    """A JSON body must be an object: a list, text or number is a 400, not a 500 in the route."""
+    response = client.post('admin/create_project/PROJ-JSON', data=body, content_type="application/json")
+    if body == "null":
+        # null is read as no body: an empty payload, accepted
+        assert response.status_code == 200
+        return
+    assert response.status_code == 400
+    assert "must be an object" in response.get_json()["DB_ACTION_ERROR"][0]
+
+
+@pytest.mark.parametrize("query", ["[]", "null", "1"])
+def test_a_json_query_that_isnt_an_object_is_refused(client, query):
+    """The 'json' query parameter must be an object too."""
+    client.post('admin/create_project/PROJ-JSON')
+    response = client.get(f'project/PROJ-JSON/specimens?json={query}')
+    assert response.status_code == 400
+    assert "must be a JSON object" in response.get_json()["DB_ACTION_ERROR"][0]

@@ -58,8 +58,12 @@ def parse_json_input(func=None, *, expected_keys=None):
 
             if ingest_data is None:
                 ingest_data = {}
+            if not isinstance(ingest_data, dict):
+                return jsonify({"DB_ACTION_ERROR": [
+                    f"The JSON body must be an object ({{...}}), not {type(ingest_data).__name__}."
+                ]}), 400
 
-            if expected_keys is not None and isinstance(ingest_data, dict):
+            if expected_keys is not None:
                 unexpected_keys = set(ingest_data.keys()) - expected_keys
                 if unexpected_keys:
                     return jsonify({
@@ -116,6 +120,10 @@ def parse_json_get(expected_keys=None):
                         pointer_line,
                     ]
                 }), 400
+            if not isinstance(digest_data, dict):
+                return jsonify({"DB_ACTION_ERROR": [
+                    f"The 'json' query parameter must be a JSON object ({{...}}), not {type(digest_data).__name__}."
+                ]}), 400
 
             if expected_keys is not None:
                 unexpected_keys = set(digest_data.keys()) - expected_keys
