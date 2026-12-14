@@ -882,6 +882,29 @@ def test_refusal_is_logged_with_its_reason_and_source_file(client, monkeypatch, 
     assert any(f"ingest_run_processing 400 refused: {response.get_json()['DB_ACTION_ERROR'][0]}" in line for line in lines)
 
 
+def test_accepted_write_warnings_are_logged(client, monkeypatch, caplog, run_processing_json):
+    """A write accepted with warnings (e.g. something not stored) says so in the server log, not only to the caller."""
+    project_name = run_processing_json[vb.PROJECT_NAME]
+    client.post(f'admin/create_project/{project_name}')
+    data = copy.deepcopy(run_processing_json)
+    _readsets(data)[0][vb.METRIC].append({vb.METRIC_NAME: "not_in_the_vocabulary", vb.METRIC_VALUE: "1"})
+    access = logging.getLogger("app.access")
+    monkeypatch.setattr(access, "disabled", False)
+    access.addHandler(caplog.handler)
+    try:
+        with caplog.at_level(logging.INFO, logger="app.access"):
+            response = client.post(f'project/{project_name}/ingest_run_processing', json=data)
+    finally:
+        access.removeHandler(caplog.handler)
+
+    assert response.status_code == 200
+    warnings = response.get_json()["DB_ACTION_WARNING"]
+    warnings = warnings if isinstance(warnings, list) else [warnings]
+    assert any("not_in_the_vocabulary" in w for w in warnings)
+    lines = [record.getMessage() for record in caplog.records if record.name == "app.access"]
+    assert any("ingest_run_processing 200 accepted with" in line and "not_in_the_vocabulary" in line for line in lines)
+
+
 def _first(data, *keys):
     """The first object down the lists keys that has the next key, e.g. _first(data, 'specimen', 'sample')."""
     for index, key in enumerate(keys):

@@ -324,6 +324,10 @@ request was refused. Nothing is saved then: each request commits once, at its en
 
 pt-cli reads the envelope, and exits with an error when `DB_ACTION_ERROR` is set.
 
+The API's log (`app.access`) has one line per request, plus a `WARNING` line with the reason when a request is
+refused (`... 400 refused: <errors>`), and when a write (any method but GET) is accepted with warnings
+(`... 200 accepted with <n> warning(s): <warnings>`, the first 20 in full), e.g. a metric not stored for lack of a value.
+
 ## Authentication and authorization
 
 `AUTH_MODE` (`C3G_AUTH_MODE`) chooses who checks requests:

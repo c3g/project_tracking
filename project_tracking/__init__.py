@@ -58,6 +58,9 @@ def _load_prefixed_file_env(app, prefix="C3G"):
             ) from exc
 
 
+# Warnings of one accepted write logged in full; the rest only counted (the caller gets them all)
+MAX_LOGGED_WARNINGS = 20
+
 # Query-level database failures named in the response; any other driver message stays in the log
 _KNOWN_DB_FAILURES = (
     "canceling statement due to statement timeout",
@@ -253,6 +256,19 @@ def create_app(test_config=None):
                     request.method, request.path, response.status_code,
                     "failed" if response.status_code >= 500 else "refused",
                     " | ".join(errors) if isinstance(errors, list) else errors,
+                    requested_project, g.get('user') or '-',
+                )
+        # What a write accepted but left out (e.g. a metric without value): only the caller sees it otherwise.
+        # Writes only: a GET listing can be tens of MB, too costly to parse again here.
+        elif request.method != 'GET' and response.is_json and not response.is_streamed:
+            warnings = (response.get_json(silent=True) or {}).get('DB_ACTION_WARNING')
+            if warnings:
+                warnings = warnings if isinstance(warnings, list) else [warnings]
+                logger.warning(
+                    "%s %s %s accepted with %d warning(s): %s%s [project=%s user=%s]",
+                    request.method, request.path, response.status_code, len(warnings),
+                    " | ".join(str(w) for w in warnings[:MAX_LOGGED_WARNINGS]),
+                    f" | ... {len(warnings) - MAX_LOGGED_WARNINGS} more" if len(warnings) > MAX_LOGGED_WARNINGS else "",
                     requested_project, g.get('user') or '-',
                 )
         return response
