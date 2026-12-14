@@ -261,3 +261,18 @@ def test_an_older_pending_payload_keeps_a_finished_operation_completed(not_app_d
 
     [job] = jobs_named(not_app_db, "amber")
     assert (job.status.value, job.operation.status.value) == ("COMPLETED", "COMPLETED")
+
+
+def test_a_later_copy_doesnt_make_a_newer_output_look_older(not_app_db, genpipes_json, project):
+    """Made at T2, copied elsewhere at T4, then the path is written again at T3: the new content wins (made later)."""
+    from datetime import datetime
+    send(not_app_db, project, genpipes_json, "run 1", [("star", T1, T2, [0], [("star/S.bam", A)])])
+    [old] = [f for f in not_app_db.execute(select(model.File).where(model.File.name == "S.bam")).scalars()]
+    transfer = model.Operation(name="transfer", platform="beluga", project_id=project)
+    old.jobs.append(model.Job(name="transfer", operation=transfer, status=model.StatusEnum.COMPLETED,
+                              start=datetime.fromisoformat(T3), stop=datetime.fromisoformat(T4)))
+    not_app_db.flush()
+
+    send(not_app_db, project, genpipes_json, "run 2", [("star", T1, T3, [0], [("star/S.bam", B)])])
+
+    assert [(md5sum, deprecated) for md5sum, deprecated, _ in files_at(not_app_db, "star/S.bam")] == [(A, True), (B, False)]

@@ -726,20 +726,35 @@ def ingest_run_processing(project_id: str, ingest_data: dict, session):
     return ret
 
 
-def attach_destination(file, uri, session, warnings):
+COPY_OPERATIONS = ("transfer", "delivery")
+
+
+def _last_copy_stop(file):
+    """When file was last copied somewhere (its transfer and delivery jobs), or None."""
+    stops = [job.stop for job in file.jobs if job.stop and job.operation and job.operation.name in COPY_OPERATIONS]
+    return max(stops, default=None)
+
+
+def attach_destination(file, uri, session, warnings, job=None):
     """
     Give file the location of uri, the destination of a transfer or delivery: the bytes there are now file's, as the
     last copy wins. A location another file owned moves to file (issue #81: it used to stay on the other file and
     leave file without location). The other file is then deprecated, unless it keeps another live location, with
     extra_metadata 'duplicate_of' (same md5sum) or 'superseded_by' (different or unknown md5sum) set to file's id.
     Undeletes and undeprecates the location. Appends a message to warnings for anything but a new location or one
-    file already owns (a replay).
+    file already owns (a replay). An older copy (job ended before the owner's last copy, both known) sent again
+    leaves the location to its owner.
     """
     stmt = select(Location).where(Location.uri == uri)
     location = session.execute(stmt).scalar_one_or_none()
     if location is None:
         location, _ = Location.from_uri(uri=uri, file=file, session=session)
     elif location.file is not file:
+        owner_copied = _last_copy_stop(location.file)
+        if job is not None and job.stop and owner_copied and job.stop < owner_copied:
+            warnings.append(f"Location '{uri}': this copy ended before the one that gave it to 'File' "
+                            f"{location.file.id} '{location.file.name}', so it is older: the location is left as is.")
+            return location
         warnings.append(move_location(location, file))
     if location.deleted:
         warnings.append(f"Existing deleted location found for uri '{location.uri}', undeleting it.")
@@ -893,7 +908,7 @@ def ingest_transfer(project_id: str, ingest_data, session, check_readset_name=Tr
                 if not file:
                     raise DidNotFindError(f"No 'File' with 'uri' '{src_uri}'")
 
-            attach_destination(file, dest_uri, session, ret["DB_ACTION_WARNING"])
+            attach_destination(file, dest_uri, session, ret["DB_ACTION_WARNING"], job=job)
             if job not in file.jobs:
                 file.jobs.append(job)
     # Get existing readset IDs from the relationship
@@ -1003,7 +1018,9 @@ def store_analysis_files(reported, session):
             )
             live = not holder.deprecated and not holder.deleted
             stops = [job.stop for job in entry["jobs"] if job.stop]
-            holder_stops = [job.stop for job in holder.jobs if job.stop]
+            # The jobs that made the file there, not the transfers or deliveries that copied it elsewhere later
+            holder_stops = [job.stop for job in holder.jobs
+                            if job.stop and not (job.operation and job.operation.name in COPY_OPERATIONS)]
             older = bool(stops and holder_stops and max(stops) < max(holder_stops))
             if same_content and live:
                 file = holder
@@ -1352,7 +1369,7 @@ def ingest_delivery(project_id: str, ingest_data, session, check_readset_name=Tr
                 file.state = StateEnum("DELIVERED")
 
             # The destination first: the source is then deleted only if it is another location
-            new_location = attach_destination(file, dest_uri, session, ret["DB_ACTION_WARNING"])
+            new_location = attach_destination(file, dest_uri, session, ret["DB_ACTION_WARNING"], job=job)
             if delete:
                 stmt = (
                     select(Location)

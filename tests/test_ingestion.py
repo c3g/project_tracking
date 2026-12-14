@@ -1422,3 +1422,29 @@ def test_analysis_never_touches_another_projects_sample(client, run_processing_j
     response = client.post('project/OTHER-PROJECT/ingest_analysis', data=json.dumps(data))
     assert response.status_code == 400
     assert "in this project" in str(response.get_json()["DB_ACTION_ERROR"])
+
+
+def test_an_older_transfer_sent_again_leaves_the_destination_to_the_newer_copy(client, run_processing_json, transfer_json):
+    """Two copies to one destination, then the older one sent again: the destination stays on the newer copy's file."""
+    import sqlalchemy
+    from project_tracking import model
+    from project_tracking.database import session_scope
+    project_name = run_processing_json[vb.PROJECT_NAME]
+    client.post(f'admin/create_project/{project_name}')
+    assert client.post(f'project/{project_name}/ingest_run_processing', data=json.dumps(run_processing_json)).status_code == 200
+    destination = "beluga:///lustre03/project/shared/destination.bam"
+    older = copy.deepcopy(transfer_json)
+    older[vb.READSET] = [older[vb.READSET][0]]
+    older[vb.READSET][0][vb.FILE] = [dict(older[vb.READSET][0][vb.FILE][0], **{vb.DEST_LOCATION_URI: destination})]
+    newer = copy.deepcopy(transfer_json)
+    newer[vb.JOB_START], newer[vb.JOB_STOP] = "2025-01-14 14:00:00", "2025-01-14 15:00:00"
+    newer[vb.OPERATION_CMD_LINE] += " (second copy)"
+    newer[vb.READSET] = [newer[vb.READSET][1]]
+    newer[vb.READSET][0][vb.FILE] = [dict(newer[vb.READSET][0][vb.FILE][0], **{vb.DEST_LOCATION_URI: destination})]
+    for payload in (older, newer, older):
+        assert client.post(f'project/{project_name}/ingest_transfer', data=json.dumps(payload)).status_code == 200
+
+    newer_source = newer[vb.READSET][0][vb.FILE][0][vb.SRC_LOCATION_URI]
+    with client.application.app_context(), session_scope() as session:
+        owner = session.execute(sqlalchemy.select(model.Location).where(model.Location.uri == destination)).scalar_one().file
+        assert newer_source in {location.uri for location in owner.locations}
