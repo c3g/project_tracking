@@ -6,6 +6,7 @@ import logging
 from importlib import resources
 
 from flask import Blueprint, current_app, request, jsonify, g
+from sqlalchemy.exc import DBAPIError
 
 from .. import db_actions
 from .. import auth
@@ -193,6 +194,23 @@ def sanity_check(item, action_output):
         ret = action_output
     return jsonify(ret)
 
+def json_bool(digest_data, key, default=None):
+    """
+    The true/false of key in a listing's json: a JSON boolean, 'true'/'false' (any case) or 1/0; default when absent.
+    Anything else is a RequestError: bool('false') would be True and return the opposite rows.
+    """
+    value = digest_data.get(key) if digest_data else None
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lower() in ("true", "false"):
+        return value.strip().lower() == "true"
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    raise db_actions.errors.RequestError(message=f"'{key}' must be true or false, not {value!r}.")
+
+
 def page_args(digest_data):
     """
     The paging keys of a listing's json, {"limit": int or None, "after_id": int or None}. Raises ValueError for a
@@ -314,19 +332,26 @@ def resolve_project_scope(project_id, digest_data=None):
     return db_actions.name_to_id("Project", names)
 
 
-def projects_of_databases(readable=None):
+def projects_of_databases(readable=None, unread=None):
     """
     The projects of every configured database (only those labelled in readable, unless None), serialized, each with
-    the '_database' label it is in.
+    the '_database' label it is in. A database that can't be read (down, no schema yet, no grant) is skipped and its
+    label added to unread, so the others are still listed.
     """
     output = []
     for db_uri in _configured_db_uris(current_app.config):
         label = db_label(db_uri)
         if readable is not None and label not in readable:
             continue
-        with session_scope(db_uri=db_uri, dry_run=True) as session:
-            rows = serialize(db_actions.projects(project_id=None, session=session).get("DB_ACTION_OUTPUT", []),
-                             include_relationships=False, context={"session": session})
+        try:
+            with session_scope(db_uri=db_uri, dry_run=True) as session:
+                rows = serialize(db_actions.projects(project_id=None, session=session).get("DB_ACTION_OUTPUT", []),
+                                 include_relationships=False, context={"session": session})
+        except DBAPIError:
+            logger.exception("Database %s not read for the project list", label)
+            if unread is not None:
+                unread.append(label)
+            continue
         for row in rows if isinstance(rows, list) else [rows] if rows else []:
             row["_database"] = label
             output.append(row)
@@ -356,9 +381,13 @@ def projects(project_id=None, digest_data=None):
     if not (request.view_args or {}).get("project") and len(_configured_db_uris(current_app.config)) > 1:
         # Without a project in the URL: the projects of every database the caller may read
         names = {name.lower() for name in parse_names((digest_data or {}).get("project_name") or "")}
-        rows = projects_of_databases(auth.readable_databases())
+        unread = []
+        rows = projects_of_databases(auth.readable_databases(), unread)
         rows = [row for row in rows if not names or row["name"].lower() in names]
-        return sanity_check("Project", {"DB_ACTION_OUTPUT": rows} if rows else [])
+        result = {"DB_ACTION_OUTPUT": rows} if rows else {}
+        if unread:
+            result["DB_ACTION_WARNING"] = f"Databases {unread} couldn't be read (logged): their projects aren't listed."
+        return sanity_check("Project", result)
 
     project_id = resolve_project_scope(project_id, digest_data)
 
@@ -433,7 +462,7 @@ def specimens(project_id, specimen_id=None, sample_id=None, readset_id=None, dig
         specimen_name = digest_data.get("specimen_name")
         sample_name = digest_data.get("sample_name")
         readset_name = digest_data.get("readset_name")
-        include_relationships = bool(digest_data.get("include_relationships"))
+        include_relationships = json_bool(digest_data, "include_relationships", False)
         if specimen_name:
             names = parse_names(specimen_name)
             ids = db_actions.name_to_id("Specimen", names)
@@ -541,16 +570,12 @@ def samples(project_id, specimen_id=None, sample_id=None, readset_id=None, diges
     tumour = None
     if digest_data:
         project_id = resolve_project_scope(project_id, digest_data)
-        pair = digest_data.get("pair")
-        if pair is not None:
-            pair = bool(pair)
-        tumour = digest_data.get("tumour", digest_data.get("tumor"))
-        if tumour is not None:
-            tumour = bool(tumour)
+        pair = json_bool(digest_data, "pair")
+        tumour = json_bool(digest_data, "tumour", json_bool(digest_data, "tumor"))
         specimen_name = digest_data.get("specimen_name")
         sample_name = digest_data.get("sample_name")
         readset_name = digest_data.get("readset_name")
-        include_relationships = bool(digest_data.get("include_relationships"))
+        include_relationships = json_bool(digest_data, "include_relationships", False)
         if readset_name:
             names = parse_names(readset_name)
             ids = db_actions.name_to_id("Readset", names)
@@ -654,7 +679,7 @@ def readsets(project_id, specimen_id=None, sample_id=None, readset_id=None, dige
         specimen_name = digest_data.get("specimen_name")
         sample_name = digest_data.get("sample_name")
         readset_name = digest_data.get("readset_name")
-        include_relationships = bool(digest_data.get("include_relationships", False))
+        include_relationships = json_bool(digest_data, "include_relationships", False)
         if readset_name:
             names = parse_names(readset_name)
             ids = db_actions.name_to_id("Readset", names)
@@ -746,7 +771,7 @@ def operations(project_id, readset_id=None, operation_id=None, digest_data=None)
         project_id = resolve_project_scope(project_id, digest_data)
         operation_name = digest_data.get("operation_name")
         readset_name = digest_data.get("readset_name")
-        include_relationships = bool(digest_data.get("include_relationships", False))
+        include_relationships = json_bool(digest_data, "include_relationships", False)
         if operation_name:
             names = parse_names(operation_name)
             ids = db_actions.name_to_id("Operation", names)
@@ -830,7 +855,7 @@ def jobs(project_id, readset_id=None, job_id=None, digest_data=None):
         project_id = resolve_project_scope(project_id, digest_data)
         job_name = digest_data.get("job_name")
         readset_name = digest_data.get("readset_name")
-        include_relationships = bool(digest_data.get("include_relationships", False))
+        include_relationships = json_bool(digest_data, "include_relationships", False)
         if job_name:
             names = parse_names(job_name)
             ids = db_actions.name_to_id("Job", names)
@@ -943,15 +968,13 @@ def files(project_id, specimen_id=None, sample_id=None, readset_id=None, file_id
     state = None
     if digest_data:
         project_id = resolve_project_scope(project_id, digest_data)
-        deliverable = digest_data.get("deliverable")
-        if deliverable is not None:
-            deliverable = bool(deliverable)
+        deliverable = json_bool(digest_data, "deliverable")
         state = digest_data.get("state")
         file_name = digest_data.get("file_name")
         specimen_name = digest_data.get("specimen_name")
         sample_name = digest_data.get("sample_name")
         readset_name = digest_data.get("readset_name")
-        include_relationships = bool(digest_data.get("include_relationships", False))
+        include_relationships = json_bool(digest_data, "include_relationships", False)
         if file_name:
             names = parse_names(file_name)
             ids = db_actions.name_to_id("File", names)
@@ -1046,7 +1069,7 @@ def locations(project_id, location_id=None, digest_data=None):
     if digest_data:
         project_id = resolve_project_scope(project_id, digest_data)
         location_uri = digest_data.get("location_uri")
-        include_relationships = bool(digest_data.get("include_relationships", False))
+        include_relationships = json_bool(digest_data, "include_relationships", False)
         if location_uri:
             uri_condition = db_actions.uri_filter("Location", parse_names(location_uri))
             include_relationships = True
@@ -1144,14 +1167,12 @@ def metrics(project_id, specimen_id=None, sample_id=None, readset_id=None, metri
     deliverable = None
     if digest_data:
         project_id = resolve_project_scope(project_id, digest_data)
-        deliverable = digest_data.get("deliverable")
-        if deliverable is not None:
-            deliverable = bool(deliverable)
+        deliverable = json_bool(digest_data, "deliverable")
         metric_name = digest_data.get("metric_name")
         specimen_name = digest_data.get("specimen_name")
         sample_name = digest_data.get("sample_name")
         readset_name = digest_data.get("readset_name")
-        include_relationships = bool(digest_data.get("include_relationships"))
+        include_relationships = json_bool(digest_data, "include_relationships", False)
         if metric_name:
             names = parse_names(metric_name)
             ids = db_actions.name_to_id("Metric", names)

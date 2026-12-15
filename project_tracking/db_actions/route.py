@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import selectinload
 
 # Local modules
+from .errors import Error, error_reference
 from .utils import find_project_by_name, to_enum
 from ..model import (
     Project,
@@ -660,9 +661,11 @@ def create_project(project_name, session, ext_id=None, ext_src=None):
         try:
             session.commit()
         except SQLAlchemyError as error:
-            logger.warning(f"Could not commit {project_name}: {error}")
-            ret["DB_ACTION_WARNING"].append(f"Could not commit {project_name} (logged).")
             session.rollback()
+            reference = error_reference()
+            logger.error("Could not commit project %s (reference %s): %s", project_name, reference, error)
+            raise Error(message=f"'Project' '{project_name}' not created: the database refused it "
+                                f"(reference {reference}).", status_code=500) from error
 
         # Re-query to get the project newly created
         result = session.scalars(stmt).first()

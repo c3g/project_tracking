@@ -211,6 +211,8 @@ def _pool_options(db_uri):
         "pool_recycle": int(config["DB_POOL_RECYCLE"]),
         # A connection PostgreSQL closed (restart, recycle) is replaced instead of failing a request
         "pool_pre_ping": True,
+        # A host that doesn't answer can't hold every request (routing connects to each database on each request)
+        "connect_args": {"connect_timeout": ROUTING_LOOKUP_TIMEOUT},
     }
 
 

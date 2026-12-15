@@ -166,8 +166,9 @@ def edit_sample_group(project_id, ingest_data, session):
     """
     ret = {"DB_ACTION_WARNING": [], "DB_ACTION_OUTPUT": []}
     name = ingest_data.get(vb.SAMPLE_GROUP_NAME)
-    to_add = _name_list(ingest_data.get(vb.SAMPLE_GROUP_ADD) or [], vb.SAMPLE_GROUP_ADD)
-    to_remove = _name_list(ingest_data.get(vb.SAMPLE_GROUP_REMOVE) or [], vb.SAMPLE_GROUP_REMOVE)
+    # A name given twice counts once (removing it twice would fail)
+    to_add = list(dict.fromkeys(_name_list(ingest_data.get(vb.SAMPLE_GROUP_ADD) or [], vb.SAMPLE_GROUP_ADD)))
+    to_remove = list(dict.fromkeys(_name_list(ingest_data.get(vb.SAMPLE_GROUP_REMOVE) or [], vb.SAMPLE_GROUP_REMOVE)))
     if not (to_add or to_remove):
         raise RequestError(message=f"Nothing to do: give '{vb.SAMPLE_GROUP_ADD}' and/or '{vb.SAMPLE_GROUP_REMOVE}'.")
 

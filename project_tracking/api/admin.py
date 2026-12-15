@@ -6,7 +6,7 @@ from typing import Any, cast
 
 from flask import Blueprint, current_app, g, jsonify, request
 from sqlalchemy import select
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DBAPIError
 
 from .. import db_actions
 
@@ -65,9 +65,11 @@ def list_projects_across_databases():
     The response includes a `_database` field on each serialized project so
     callers can tell which configured database produced the row.
     """
-    output = projects_of_databases()
-
-    return jsonify({"DB_ACTION_OUTPUT": output})
+    unread = []
+    result = {"DB_ACTION_OUTPUT": projects_of_databases(unread=unread)}
+    if unread:
+        result["DB_ACTION_WARNING"] = f"Databases {unread} couldn't be read (logged): their projects aren't listed."
+    return jsonify(result)
 
 
 @bp.route('/databases', methods=['GET'])
@@ -81,7 +83,8 @@ def list_databases():
         try:
             with session_scope(db_uri=db_uri, dry_run=True) as session:
                 entry["projects"] = sorted(session.scalars(select(Project.name)).all())
-        except OperationalError:
+        # DBAPIError: also no schema yet or no grant, not only a database that is down
+        except DBAPIError:
             log.exception("Database %s not read for /admin/databases", entry["database"])
             entry["error"] = "couldn't be read (logged)"
         output.append(entry)
@@ -177,6 +180,11 @@ def create_project(project_name: str, ingest_data=None):
             return jsonify({"DB_ACTION_ERROR": ["ext_id must be an integer when provided."]}), 400
 
     g.requested_project = project_name
+    if project_name.isdigit():
+        # The /project/<name>/ routes read a number as an ID and refuse it: such a project couldn't be used
+        return jsonify({"DB_ACTION_ERROR": [
+            f"'Project' '{project_name}' can't be only digits: the /project routes would read it as an ID."
+        ]}), 400
     uri = create_project_database(current_app.config, payload)
     if uri is None:
         labels = sorted(db_label(u) for u in _configured_db_uris(current_app.config))

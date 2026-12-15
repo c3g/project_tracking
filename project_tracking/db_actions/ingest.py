@@ -69,7 +69,7 @@ ONCOTREE_CODE_PATTERN = re.compile(r"^[A-Z0-9]+$")
 def normalize_tumour_metadata(ingest_data):
     """
     Uppercase every sample OncoTree code and replace the spaces of every cancer type with underscores in place;
-    raises RequestError listing all malformed ones. An empty cancer type is dropped.
+    raises RequestError listing all malformed ones. An empty cancer type or OncoTree code is dropped.
     """
     invalid = []
     for specimen_json in ingest_data[vb.SPECIMEN]:
@@ -82,7 +82,9 @@ def normalize_tumour_metadata(ingest_data):
                     # Underscores keep it one word on the command lines of tools such as oncoanalyser
                     sample_json[vb.SAMPLE_CANCER_TYPE] = "_".join(cancer_type.split()) or None
             code = sample_json.get(vb.SAMPLE_ONCOTREE_CODE)
-            if code is None:
+            if code is None or (isinstance(code, str) and not code.strip()):
+                # An empty code is no code, like an empty cancer type
+                sample_json.pop(vb.SAMPLE_ONCOTREE_CODE, None)
                 continue
             code = str(code).strip().upper()
             if not ONCOTREE_CODE_PATTERN.match(code):
@@ -214,7 +216,8 @@ def _check_shape(invalid, obj, shape, where, own):
     for key in shape.get("not_null", ()):
         if obj.get(key) is None or obj.get(key) == "":
             invalid.append(f"{where} has no '{key}'" + (f" ({_shown(obj[key])})." if key in obj else "."))
-    for key in shape.get("scalars", ()):
+    # The key naming each object (metric_name, sample_name...) is looked up and compared too: never a list or object
+    for key in (*shape.get("scalars", ()), *((shape["name"],) if "name" in shape else ())):
         if isinstance(obj.get(key), (dict, list)):
             invalid.append(f"{where} has a '{key}' that is a JSON {'object' if isinstance(obj[key], dict) else 'list'} "
                            f"({_shown(obj[key])}): send a number or text"
@@ -735,7 +738,12 @@ def _last_copy_stop(file):
     return max(stops, default=None)
 
 
-def attach_destination(file, uri, session, warnings, job=None):
+def _other_projects(file, project_ids):
+    """The ids of the projects other than project_ids whose readsets file belongs to (routes pass ids as text)."""
+    return sorted({str(r.sample.specimen.project_id) for r in file.readsets} - {str(i) for i in project_ids})
+
+
+def attach_destination(file, uri, session, warnings, job=None, project_id=None):
     """
     Give file the location of uri, the destination of a transfer or delivery: the bytes there are now file's, as the
     last copy wins. A location another file owned moves to file (issue #81: it used to stay on the other file and
@@ -747,6 +755,12 @@ def attach_destination(file, uri, session, warnings, job=None):
     """
     stmt = select(Location).where(Location.uri == uri)
     location = session.execute(stmt).scalar_one_or_none()
+    if project_id is not None:
+        # Projects sharing a database never take over each other's files (nothing is written: the request fails)
+        for checked, what in ((file, "source"), (location.file if location else None, "destination")):
+            if checked is not None and _other_projects(checked, [project_id]):
+                raise RequestError(message=f"'Location' '{uri}': the {what} 'File' {checked.id} '{checked.name}' "
+                                           f"belongs to another project.")
     if location is None:
         location, _ = Location.from_uri(uri=uri, file=file, session=session)
     elif location.file is not file:
@@ -908,7 +922,7 @@ def ingest_transfer(project_id: str, ingest_data, session, check_readset_name=Tr
                 if not file:
                     raise DidNotFindError(f"No 'File' with 'uri' '{src_uri}'")
 
-            attach_destination(file, dest_uri, session, ret["DB_ACTION_WARNING"], job=job)
+            attach_destination(file, dest_uri, session, ret["DB_ACTION_WARNING"], job=job, project_id=project_id)
             if job not in file.jobs:
                 file.jobs.append(job)
     # Get existing readset IDs from the relationship
@@ -1003,6 +1017,11 @@ def store_analysis_files(reported, session):
         if len(entry["names"]) > 1:
             problems.append(f"'Location' '{uri}' is given several file names: {', '.join(sorted(entry['names']))}.")
         locations[uri] = session.execute(select(Location).where(Location.uri == uri)).scalar_one_or_none()
+        # The payload's readsets are its project's: a path another project's file holds isn't this analysis'
+        if locations[uri] is not None and entry["readsets"]:
+            owner = locations[uri].file
+            if _other_projects(owner, {r.sample.specimen.project_id for r in entry["readsets"]}):
+                problems.append(f"'Location' '{uri}' belongs to 'File' {owner.id} '{owner.name}' of another project.")
     if problems:
         raise RequestError(message=problems)
 
@@ -1379,7 +1398,7 @@ def ingest_delivery(project_id: str, ingest_data, session, check_readset_name=Tr
                 file.state = StateEnum("DELIVERED")
 
             # The destination first: the source is then deleted only if it is another location
-            new_location = attach_destination(file, dest_uri, session, ret["DB_ACTION_WARNING"], job=job)
+            new_location = attach_destination(file, dest_uri, session, ret["DB_ACTION_WARNING"], job=job, project_id=project_id)
             if delete:
                 stmt = (
                     select(Location)
