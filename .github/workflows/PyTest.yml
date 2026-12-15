@@ -12,7 +12,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
         os: [ubuntu-latest, macos-latest]
     steps:
     - uses: actions/checkout@v4
@@ -24,7 +24,7 @@ jobs:
     - name: Install dependencies
       run: |
         pdm install -d -G testing
-        pdm add pytest flake8
+        pdm add pytest flake8 openapi-spec-validator
 
     - name: Run Tests
       run: |
@@ -34,3 +34,30 @@ jobs:
       run: |
         pdm run flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics --exclude=.venv
         pdm run flake8 . --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics --exclude=.venv
+
+  # The production paths the job above skips: PostgreSQL (write lock, timeouts) and AUTH_MODE oidc (c3g-oidc, OPA)
+  test-postgres-auth:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: pt
+          POSTGRES_PASSWORD: pt-ci-only
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U pt" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PT_TEST_POSTGRES: postgresql+psycopg2://pt:pt-ci-only@127.0.0.1:5432/postgres
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.14"
+    - name: Install with the postgres and auth extras
+      run: pip install ".[tests,postgres,auth]"
+    - name: Run Tests
+      run: |
+        pytest tests -rs | tee pytest.log
+        # These suites must run here, not be skipped
+        ! grep -E "SKIPPED .*(PT_TEST_POSTGRES|auth)" pytest.log

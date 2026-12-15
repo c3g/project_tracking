@@ -18,14 +18,19 @@ name = "project_tracking"
 dynamic = ["version"]
 authors = [
   { name="P-O Quirion", email="po.quirion@mcgill.ca" },
-  { name="Paul Streteowich", email="paul.stretenowich@mcgill.ca" },
+  { name="Paul Stretenowich", email="paul.stretenowich@mcgill.ca" },
 ]
 description = "API and DB to track C3G assembler"
 readme = "README.md"
-requires-python = ">=3.10.7"
+requires-python = ">=3.11"
 classifiers = [
     "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
     "Operating System :: OS Independent",
 ]
 dependencies = [
@@ -36,7 +41,10 @@ dependencies = [
     "alembic-postgresql-enum",
     "gunicorn>=20.1.0",
     "marshmallow",
-    "marshmallow-sqlalchemy"
+    "marshmallow-sqlalchemy",
+    "apispec>=6.10",
+    # auth.py imports it in every AUTH_MODE (the OPA calls)
+    "requests",
 ]
 
 [project.urls]
@@ -47,9 +55,15 @@ dependencies = [
 tests = [
   "pytest",
   "coverage",
+  "openapi-spec-validator",
 ]
 postgres = [
   "psycopg2-binary",
+]
+# AUTH_MODE 'oidc': COmanage tokens and OPA (see project_tracking/auth.py)
+auth = [
+  "c3g-oidc[server]>=0.2.3",
+  "c3g-flask-opa>=0.2.0",
 ]
 
 [tool.pdm]

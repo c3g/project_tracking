@@ -13,6 +13,8 @@ CASCADE = "cascade"
 CASCADE_DOWN = "cascade_down"
 CASCADE_UP = "cascade_up"
 DELETE = "delete"
+FORCE = "force"
+ALLOW_MISSING_MD5SUM = "allow_missing_md5sum"
 
 # project table
 PROJECT_EXT_ID = "project_ext_id"
@@ -36,6 +38,12 @@ SAMPLE_EXT_SRC = "sample_ext_src"
 SAMPLE_NAME = "sample_name"
 SAMPLE_ALIAS = "sample_alias"
 SAMPLE_TUMOUR = "sample_tumour"
+# Groups of samples analysed together
+SAMPLE_GROUP_NAME = "sample_group_name"
+SAMPLE_GROUP_ADD = "add"
+SAMPLE_GROUP_REMOVE = "remove"
+SAMPLE_ONCOTREE_CODE = "sample_oncotree_code"
+SAMPLE_CANCER_TYPE = "sample_cancer_type"
 
 # experiment table
 EXPERIMENT_SEQUENCING_TECHNOLOGY = "experiment_sequencing_technology"
@@ -53,6 +61,8 @@ RUN_EXT_SRC = "run_ext_src"
 RUN_NAME = "run_name"
 RUN_INSTRUMENT = "run_instrument"
 RUN_DATE = "run_date"
+# Metrics of the whole run (level RUN), stored on each readset of the payload
+RUN_METRIC = "run_metric"
 
 # readset table
 READSET = "readset"
@@ -63,13 +73,20 @@ READSET_ADAPTER1 = "readset_adapter1"
 READSET_ADAPTER2 = "readset_adapter2"
 READSET_SEQUENCING_TYPE = "readset_sequencing_type"
 READSET_QUALITY_OFFSET = "readset_quality_offset"
+READSET_STATE = "readset_state"
+READSET_PROJECT_YEAR = "readset_project_year"
+READSET_PROJECT_PHASE = "readset_project_phase"
+# How the biological material of the readset was preserved (model.PreservationEnum), missing = unknown
+READSET_PRESERVATION = "readset_preservation"
 
 # operation table
 OPERATION_PLATFORM = "operation_platform"
 OPERATION_CMD_LINE = "operation_cmd_line"
 OPERATION_NAME = "operation_name"
-# Following is not coming from JSON
-# OPERATION_STATUS = "operation_status"
+OPERATION_PIPELINE = "operation_pipeline"
+OPERATION_PROTOCOL = "operation_protocol"
+# Optional for ingest_analysis, deduced from the job statuses otherwise
+OPERATION_STATUS = "operation_status"
 
 # operation_config table
 # Not sure if coming from JSON?
@@ -111,6 +128,9 @@ METRIC_NAME = "metric_name"
 METRIC_VALUE = "metric_value"
 METRIC_FLAG = "metric_flag"
 METRIC_DELIVERABLE = "metric_deliverable"
+METRIC_LEVEL = "metric_level"
+# A JSON object kept in metric.extra_metadata, e.g. the matches behind a count
+METRIC_EXTRA_METADATA = "metric_extra_metadata"
 # Following is not coming from JSON
 # Defining all metrics in the table?
 # METRIC_RAW_READS_COUNT = "metric_raw_reads_count"

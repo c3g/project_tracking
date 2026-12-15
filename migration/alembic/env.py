@@ -4,8 +4,6 @@ from logging.config import fileConfig
 from sqlalchemy import create_engine
 from alembic import context
 
-from alembic_utils.pg_function import PGFunction
-from alembic_utils.replaceable_entity import register_entities
 import alembic_postgresql_enum
 
 from project_tracking.model import Base
@@ -24,23 +22,23 @@ if config.config_file_name is not None:
 
 # Target metadata for autogenerate support
 target_metadata = Base.metadata
-
-# Register custom SQL function
-to_upper = PGFunction(
-    schema='public',
-    signature='to_upper(some_text text)',
-    definition="""
-    RETURNS text as
-    $$
-        SELECT upper(some_text)
-    $$ language SQL;
-    """
-)
-register_entities([to_upper])
+# public.to_upper() (created by d1dc98f61aee) is unused by the app: it is no longer registered, so
+# autogenerate/check don't require it on databases created with init-db. Existing databases keep it.
 
 def get_url():
-    """Generate a URL from the environment variables."""
-    return f"{os.environ['C3G_SQLALCHEMY_DATABASE_URI']}"
+    """Resolve DB URL with the following priority:
+    1. config.attributes['db_uri']  — set programmatically by flask upgrade-all-dbs.
+    2. -x db_url=...                — passed on the alembic CLI for a one-off target.
+    3. C3G_SQLALCHEMY_DATABASE_URI  — standard env-var path.
+    """
+    # Programmatic override (flask upgrade-all-dbs iterates over all configured URIs).
+    if 'db_uri' in config.attributes:
+        return config.attributes['db_uri']
+    # CLI override: alembic -x db_url=postgresql://... upgrade head
+    x_args = context.get_x_argument(as_dictionary=True)
+    if 'db_url' in x_args:
+        return x_args['db_url']
+    return os.environ['C3G_SQLALCHEMY_DATABASE_URI']
 
 # Filter out grant-related objects
 def include_object(object, name, type_, reflected, compare_to):
