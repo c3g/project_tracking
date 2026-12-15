@@ -4,12 +4,14 @@ import enum
 
 from marshmallow import fields, post_dump
 from marshmallow_sqlalchemy import SQLAlchemyAutoSchema
+from sqlalchemy import Enum as SQLAlchemyEnum, inspect as sqlalchemy_inspect
 from sqlalchemy.orm.exc import DetachedInstanceError
 
 from .model import (
     Project,
     Specimen,
     Sample,
+    SampleGroup,
     Readset,
     Experiment,
     Operation,
@@ -21,6 +23,22 @@ from .model import (
     Run
     )
 
+# Enum column names per model class, computed once
+_ENUM_COLUMNS = {}
+
+
+def enum_columns(model_class):
+    """
+    Names of the enum columns of a model class.
+    """
+    if model_class not in _ENUM_COLUMNS:
+        _ENUM_COLUMNS[model_class] = [
+            attr.key for attr in sqlalchemy_inspect(model_class).column_attrs
+            if isinstance(attr.columns[0].type, SQLAlchemyEnum)
+        ]
+    return _ENUM_COLUMNS[model_class]
+
+
 class EnumResolvingMixin:
     """
     Mixin to resolve enum attributes to their values during serialization.
@@ -29,16 +47,15 @@ class EnumResolvingMixin:
     def resolve_enums(self, data, original, **kwargs):
         """
         Convert enum attributes to their values in the serialized output.
+        Only enum columns are read: reading every attribute would lazy load each relationship, one query per row.
         """
-        for attr in dir(original):
-            if attr.startswith('_'):
-                continue
+        for attr in enum_columns(type(original)):
             try:
                 value = getattr(original, attr)
-                if isinstance(value, enum.Enum):
-                    data[attr] = value.value
-            except (AttributeError, DetachedInstanceError):
+            except DetachedInstanceError:
                 continue
+            if isinstance(value, enum.Enum):
+                data[attr] = value.value
         return data
 
 class BaseSchema(EnumResolvingMixin, SQLAlchemyAutoSchema):
@@ -136,6 +153,7 @@ def create_sample_schema(include_relationships=True, **kwargs):
 
         if include_relationships:
             readset_ids = fields.Method("get_readset_ids")
+            sample_group_ids = fields.Method("get_sample_group_ids")
 
         def get_readset_ids(self, obj):
             """
@@ -143,7 +161,40 @@ def create_sample_schema(include_relationships=True, **kwargs):
             """
             return obj.readset_ids
 
+        def get_sample_group_ids(self, obj):
+            """
+            Get IDs of the groups of samples analysed with this one.
+            """
+            return obj.sample_group_ids
+
     return SampleSchema(**kwargs)
+
+def create_sample_group_schema(include_relationships=True, **kwargs):
+    """
+    SampleGroupSchema factory function to create schema with or without relationships.
+    """
+    class SampleGroupSchema(BaseSchema):
+        """
+        SampleGroupSchema with optional relationship-like fields
+        """
+        class Meta:
+            """
+            SampleGroupSchema Meta
+            """
+            model = SampleGroup
+            load_instance = True
+            include_fk = True
+
+        if include_relationships:
+            sample_ids = fields.Method("get_sample_ids")
+
+        def get_sample_ids(self, obj):
+            """
+            Get IDs of the samples of the group.
+            """
+            return obj.sample_ids
+
+    return SampleGroupSchema(**kwargs)
 
 def create_experiment_schema(include_relationships=True, **kwargs):
     """
@@ -199,12 +250,19 @@ def create_readset_schema(include_relationships=True, **kwargs):
 
         if include_relationships:
             specimen_id = fields.Method("get_specimen_id")
+            nucleic_acid_type = fields.Method("get_nucleic_acid_type")
 
         def get_specimen_id(self, obj):
             """
             Get associated specimen ID.
             """
             return obj.specimen_id
+
+        def get_nucleic_acid_type(self, obj):
+            """
+            Get the nucleic acid type of the readset's experiment.
+            """
+            return obj.experiment.nucleic_acid_type.value if obj.experiment else None
 
     return ReadsetSchema(**kwargs)
 
@@ -339,6 +397,29 @@ def create_location_schema(include_relationships=True, **kwargs):
             load_instance = True
             include_fk = True
 
+        if include_relationships:
+            readset_ids = fields.Method("get_readset_ids")
+            sample_ids = fields.Method("get_sample_ids")
+            specimen_ids = fields.Method("get_specimen_ids")
+        
+        def get_readset_ids(self, obj):
+            """
+            Get associated readset IDs.
+            """
+            return obj.readset_ids
+
+        def get_sample_ids(self, obj):
+            """
+            Get associated sample IDs.
+            """
+            return obj.sample_ids
+
+        def get_specimen_ids(self, obj):
+            """
+            Get associated specimen IDs.
+            """
+            return obj.specimen_ids
+
     return LocationSchema(**kwargs)
 
 def create_file_schema(include_relationships=True, **kwargs):
@@ -386,6 +467,7 @@ SCHEMA_FACTORIES = {
     Project: create_project_schema,
     Specimen: create_specimen_schema,
     Sample: create_sample_schema,
+    SampleGroup: create_sample_group_schema,
     Experiment: create_experiment_schema,
     Run: create_run_schema,
     Readset: create_readset_schema,

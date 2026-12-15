@@ -16,6 +16,7 @@ from sqlalchemy import (
     DateTime,
     Table,
     LargeBinary,
+    and_,
     select
     )
 
@@ -38,6 +39,16 @@ class NucleicAcidTypeEnum(enum.Enum):
     """nucleic_acid_type enum"""
     DNA = "DNA"
     RNA = "RNA"
+
+    def to_json(self):
+        """Serialize the enum to json"""
+        return self.value
+
+
+class PreservationEnum(enum.Enum):
+    """How the biological material of a readset was preserved"""
+    FFPE = "FFPE"  # Formalin-Fixed Paraffin-Embedded
+    FRESH_FROZEN = "FRESH_FROZEN"
 
     def to_json(self):
         """Serialize the enum to json"""
@@ -147,6 +158,15 @@ class Base(DeclarativeBase):
     }
 
 
+sample_group_member = Table(
+    "sample_group_member",
+    Base.metadata,
+    Column("sample_group_id", ForeignKey("sample_group.id", ondelete="CASCADE"), primary_key=True),
+    Column("sample_id", ForeignKey("sample.id", ondelete="CASCADE"), primary_key=True),
+    Index("ix_sample_group_member_sample_id", "sample_id"),
+)
+
+
 readset_file = Table(
     "readset_file",
     Base.metadata,
@@ -215,8 +235,8 @@ class BaseTable(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     deprecated: Mapped[bool] = mapped_column(default=False)
     deleted: Mapped[bool] = mapped_column(default=False)
-    creation: Mapped[DateTime] = Column(DateTime(timezone=True), server_default=func.now())
-    modification: Mapped[DateTime] = Column(DateTime(timezone=True), onupdate=func.now())
+    creation: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=True)
+    modification: Mapped[datetime] = mapped_column(DateTime(timezone=True), onupdate=func.now(), nullable=True)
     # extra_metadata: Mapped[dict] = mapped_column(mutable_json_type(dbtype=JSON, nested=True), default=None, nullable=True)
     extra_metadata: Mapped[dict] = mapped_column(MutableDict.as_mutable(JSON().with_variant(JSONB, 'postgresql')), default=dict, nullable=True)
     ext_id: Mapped[int] = mapped_column(default=None, nullable=True)
@@ -352,20 +372,21 @@ class Specimen(BaseTable):
 
     project: Mapped[Project] = relationship(back_populates="specimens")
     samples: Mapped[list[Sample]] = relationship(back_populates="specimen", cascade="all, delete")
+    sample_groups: Mapped[list[SampleGroup]] = relationship(back_populates="specimen", cascade="all, delete")
 
     @property
     def readset_ids(self) -> list[int]:
         """
         Get all readset ids associated with the sample.
         """
-        return list({r.id for s in self.samples for r in s.readsets if not r.deprecated or not r.deleted})
+        return list({r.id for s in self.samples for r in s.readsets if not r.deprecated and not r.deleted})
 
     @property
     def sample_ids(self) -> list[int]:
         """
         Get all sample ids associated with the specimen.
         """
-        return list({s.id for s in self.samples if not s.deprecated or not s.deleted})
+        return list({s.id for s in self.samples if not s.deprecated and not s.deleted})
 
     @classmethod
     def from_name(cls, name, project, cohort=None, institution=None, session=None, deprecated=False, deleted=False):
@@ -402,6 +423,8 @@ class Sample(BaseTable):
         name text (unique)
         alias list
         tumour boolean
+        oncotree_code text
+        cancer_type text
         deprecated boolean
         deleted boolean
         creation timestamp
@@ -418,16 +441,61 @@ class Sample(BaseTable):
     name: Mapped[str] = mapped_column(default=None, nullable=False, unique=True)
     alias: Mapped[list] = mapped_column(MutableList.as_mutable(JSON().with_variant(JSONB, 'postgresql')), default=list, nullable=True)
     tumour: Mapped[bool] = mapped_column(default=False)
+    oncotree_code: Mapped[str] = mapped_column(default=None, nullable=True)
+    cancer_type: Mapped[str] = mapped_column(default=None, nullable=True)
 
     specimen: Mapped[Specimen] = relationship(back_populates="samples")
     readsets: Mapped[list[Readset]] = relationship(back_populates="sample", cascade="all, delete")
+    sample_groups: Mapped[list[SampleGroup]] = relationship(secondary=sample_group_member, back_populates="samples")
 
     @property
     def readset_ids(self) -> list[int]:
         """
         Get all readset ids associated with the sample.
         """
-        return [r.id if not r.deprecated or not r.deleted else None for r in self.readsets]
+        return [r.id for r in self.readsets if not r.deprecated and not r.deleted]
+
+    @property
+    def live_sample_groups(self) -> list[SampleGroup]:
+        """
+        Groups of samples analysed with this one, deprecated and deleted groups left out.
+        """
+        return [g for g in self.sample_groups if not g.deprecated and not g.deleted]
+
+    @property
+    def sample_group_ids(self) -> list[int]:
+        """
+        Get ids of the groups this sample belongs to.
+        """
+        return [g.id for g in self.live_sample_groups]
+
+    def set_oncotree_code(self, code, force=False):
+        """
+        Set the OncoTree code; an existing different code is only replaced with force. Returns a warning or None.
+        """
+        return self._set_kept_value("oncotree_code", code, force)
+
+    def set_cancer_type(self, cancer_type, force=False):
+        """
+        Set the cancer type; an existing different type is only replaced with force. Returns a warning or None.
+        """
+        return self._set_kept_value("cancer_type", cancer_type, force)
+
+    def _set_kept_value(self, column, value, force):
+        """
+        Set column to value when empty or with force, otherwise keep the stored value. Returns a warning or None.
+        """
+        old_value = getattr(self, column)
+        if old_value is None or old_value == value:
+            setattr(self, column, value)
+            return None
+        if force:
+            setattr(self, column, value)
+            return f"'Sample' '{self.name}' '{column}' updated from '{old_value}' to '{value}' (force=True)."
+        return (
+            f"'Sample' '{self.name}' already has '{column}' '{old_value}', keeping it instead of '{value}'. "
+            f"If this change is expected, ingest with force or edit the sample."
+        )
 
     @classmethod
     def from_name(cls, name, specimen, alias=None, tumour=None, session=None, deprecated=False, deleted=False):
@@ -444,24 +512,64 @@ class Sample(BaseTable):
             cls.deleted.is_(deleted)
         ).first()
 
+        # alias: a list of names (ingest checks it), or one name; empty ones and repeats are dropped
+        aliases = [alias] if isinstance(alias, str) else list(alias or [])
         if not sample:
             # Create new sample
-            sample = cls(name=name, specimen=specimen, alias=[alias], tumour=tumour)
+            sample = cls(name=name, specimen=specimen, alias=list(dict.fromkeys(a for a in aliases if a)), tumour=tumour)
             session.add(sample)
             session.flush()
         else:
-            if alias:
+            if aliases:
                 if sample.alias is None:
                     sample.alias = []
-                for a in alias:
-                    if a not in sample.alias:
+                for a in aliases:
+                    if a and a not in sample.alias:
                         sample.alias.append(a)
-                # session.flush()
             if sample.specimen != specimen:
                 logger.error(f"sample {sample.specimen} already attatched to project {specimen.name}")
 
         return sample
 
+
+
+class SampleGroup(BaseTable):
+    """
+    SampleGroup: samples of one specimen analysed together, e.g. a tumour/normal duo or a trio with the tumour RNA.
+    A sample can be in several groups (e.g. a normal shared by two tumours).
+        id integer [PK]
+        specimen_id integer [ref: > specimen.id]
+        name text (unique)
+        deprecated boolean
+        deleted boolean
+        creation timestamp
+        modification timestamp
+        extra_metadata json
+    """
+    __tablename__ = "sample_group"
+    __table_args__ = (
+        Index("ix_sample_group_specimen_id", "specimen_id"),
+    )
+
+    specimen_id: Mapped[int] = mapped_column(ForeignKey("specimen.id"), default=None)
+    name: Mapped[str] = mapped_column(default=None, nullable=False, unique=True)
+
+    specimen: Mapped[Specimen] = relationship(back_populates="sample_groups")
+    samples: Mapped[list[Sample]] = relationship(secondary=sample_group_member, back_populates="sample_groups")
+
+    @property
+    def live_samples(self) -> list[Sample]:
+        """
+        Samples of the group, deprecated and deleted samples left out.
+        """
+        return [s for s in self.samples if not s.deprecated and not s.deleted]
+
+    @property
+    def sample_ids(self) -> list[int]:
+        """
+        Get ids of the samples of the group.
+        """
+        return [s.id for s in self.live_samples]
 
 class Experiment(BaseTable):
     """
@@ -604,6 +712,9 @@ class Readset(BaseTable):
         adapter2 text
         sequencing_type sequencing_type
         state state
+        project_year text
+        project_phase text
+        preservation preservation
         deprecated boolean
         deleted boolean
         creation timestamp
@@ -628,6 +739,9 @@ class Readset(BaseTable):
     adapter2: Mapped[str] = mapped_column(default=None, nullable=True)
     sequencing_type: Mapped[SequencingTypeEnum] = mapped_column(default=None, nullable=True)
     state: Mapped[StateEnum] = mapped_column(default=StateEnum.VALID, nullable=True)
+    project_year: Mapped[str] = mapped_column(default=None, nullable=True)
+    project_phase: Mapped[str] = mapped_column(default=None, nullable=True)
+    preservation: Mapped[PreservationEnum] = mapped_column(default=None, nullable=True)
 
     sample: Mapped[Sample] = relationship(back_populates="readsets")
     experiment: Mapped[Experiment] = relationship(back_populates="readsets")
@@ -642,7 +756,7 @@ class Readset(BaseTable):
         """
         Get the specimen id associated with the readset.
         """
-        return self.sample.specimen.id if self.sample and self.sample.specimen and (not self.sample.specimen.deprecated or not self.sample.specimen.deleted) else None
+        return self.sample.specimen.id if self.sample and self.sample.specimen and (not self.sample.specimen.deprecated and not self.sample.specimen.deleted) else None
 
     @classmethod
     def from_name(cls, name, sample, alias=None, session=None, deprecated=False, deleted=False):
@@ -679,6 +793,9 @@ class Operation(BaseTable):
         platform text
         cmd_line text
         name text
+        analysis boolean
+        pipeline text
+        protocol text
         status status
         deprecated boolean
         deleted boolean
@@ -699,6 +816,10 @@ class Operation(BaseTable):
     platform: Mapped[str] = mapped_column(default=None, nullable=True)
     cmd_line: Mapped[str] = mapped_column(default=None, nullable=True)
     name: Mapped[str] = mapped_column(default=None, nullable=True)
+    # Set by ingest_analysis: digest_unanalyzed relies on it, not on operation names
+    analysis: Mapped[bool] = mapped_column(default=False)
+    pipeline: Mapped[str] = mapped_column(default=None, nullable=True)
+    protocol: Mapped[str] = mapped_column(default=None, nullable=True)
     status: Mapped[StatusEnum] = mapped_column(default=StatusEnum.PENDING)
 
     operation_config: Mapped[OperationConfig] = relationship(back_populates="operations")
@@ -712,7 +833,30 @@ class Operation(BaseTable):
         """
         Get all readset ids associated with the operation.
         """
-        return [r.id if not r.deleted or not r.deprecated else None for r in self.readsets]
+        return [r.id for r in self.readsets if not r.deleted and not r.deprecated]
+
+    def set_analysis(self, pipeline, protocol, force=False):
+        """
+        Mark the operation as an analysis and set its pipeline and protocol: an empty value is filled,
+        a different existing value is only replaced with force. Returns a list of warnings.
+        """
+        self.analysis = True
+        warnings = []
+        for field, value in (("pipeline", pipeline), ("protocol", protocol)):
+            current = getattr(self, field)
+            if value is None or current == value:
+                continue
+            if current is None:
+                setattr(self, field, value)
+            elif force:
+                setattr(self, field, value)
+                warnings.append(f"'Operation' with id {self.id} '{field}' updated from '{current}' to '{value}' (force=True).")
+            else:
+                warnings.append(
+                    f"'Operation' with id {self.id} already has '{field}' '{current}', keeping it instead of '{value}'. "
+                    f"If this change is expected, ingest with force or edit the operation."
+                )
+        return warnings
 
     @classmethod
     def from_attributes(
@@ -729,7 +873,8 @@ class Operation(BaseTable):
         deleted=False
         ):
         """
-        get operation if it exist, set it if it does not exist
+        get operation if it exist, set it if it does not exist. The status isn't part of the lookup: an existing
+        operation takes the new status, e.g. a run ingested while RUNNING then once COMPLETED stays one operation
         """
         warning = None
         if not session:
@@ -741,13 +886,15 @@ class Operation(BaseTable):
             cls.platform == platform,
             cls.cmd_line == cmd_line,
             cls.name == name,
-            cls.status == status,
             cls.deprecated.is_(deprecated),
             cls.deleted.is_(deleted)
         ).first()
 
         if operation:
             warning = f"Operation with id {operation.id} and name {operation.name} already exists, informations will be attached to this one."
+            if status is not None and operation.status != status:
+                warning += f" Its status changes from {operation.status.value} to {status.value}."
+                operation.status = status
         else:
             # Create new operation
             operation = cls(
@@ -905,7 +1052,7 @@ class Job(BaseTable):
         """
         Get all readset ids associated with the job.
         """
-        return [r.id if not r.deprecated or not r.deleted else None for r in self.readsets]
+        return [r.id for r in self.readsets if not r.deprecated and not r.deleted]
 
     @classmethod
     def from_attributes(
@@ -916,29 +1063,67 @@ class Job(BaseTable):
         stop=None,
         status=None,
         type=None,
+        readset=None,
         session=None,
         deprecated=False,
         deleted=False
         ):
         """
-        get job if it exist, set it if it does not exist
+        get job if it exist, set it if it does not exist. The newest job of that operation and name is updated in
+        place when the payload is the same attempt progressing: it was PENDING, or RUNNING with the same start. A
+        PENDING or RUNNING payload for a job already further along (not a newer start) is an old one: nothing changes.
+        Any other difference is a new attempt (a new job). Times fit the status (ingest.check_job_times).
+        A job of another operation with the same name, status, start and stop (both known), already linked to readset,
+        is the same task reported again (e.g. a Nextflow -resume relisting its cached tasks): that job is returned, it
+        stays under the operation that ran it.
         """
         warning = None
         if not session:
             session = database.get_session()
-        job = session.query(cls).filter(
+        same_job = (
             cls.operation == operation,
             cls.name == name,
-            cls.start == start,
-            cls.stop == stop,
-            cls.status == status,
             cls.type == type,
             cls.deprecated.is_(deprecated),
             cls.deleted.is_(deleted)
-        ).first()
+        )
+        job = session.query(cls).filter(*same_job, cls.start == start, cls.stop == stop, cls.status == status).first()
 
         if job:
             warning = f"Job with id {job.id} and name {job.name} already exists, informations will be attached to this one."
+            return job, warning
+
+        latest = session.query(cls).filter(*same_job).order_by(cls.id.desc()).first()
+        unfinished = (StatusEnum.PENDING, StatusEnum.RUNNING)
+        if latest is not None and (
+            latest.status == StatusEnum.PENDING
+            or (latest.status == StatusEnum.RUNNING and status != StatusEnum.PENDING and start == latest.start)
+        ):
+            warning = (f"Job with id {latest.id} and name {latest.name} goes from {latest.status.value} to "
+                       f"{status.value if status else None}.")
+            latest.status, latest.start, latest.stop = status, start, stop
+            return latest, warning
+        last_time = latest and (latest.stop or latest.start)
+        if latest is not None and status in unfinished and (
+            status == StatusEnum.PENDING or last_time is None or start is None or start <= last_time
+        ):
+            warning = (f"Job with id {latest.id} and name {latest.name} is already {latest.status.value}: this "
+                       f"{status.value} payload is older, nothing changed.")
+            return latest, warning
+
+        if readset is not None and start is not None and stop is not None:
+            # Only a job of the same tool: another analysis's job with the same name and times isn't this task
+            same_tool = cls.operation.has(and_(
+                Operation.name.is_not_distinct_from(operation.name),
+                Operation.pipeline.is_not_distinct_from(operation.pipeline),
+                Operation.protocol.is_not_distinct_from(operation.protocol),
+            ))
+            cached = session.query(cls).filter(
+                *same_job[1:], cls.operation != operation, same_tool, cls.start == start, cls.stop == stop,
+                cls.status == status, cls.readsets.contains(readset)
+            ).order_by(cls.id).first()
+            if cached:
+                return cached, f"Job with id {cached.id} and name {cached.name} is the same task, reused."
 
         if not job:
             # Create new job
@@ -992,21 +1177,21 @@ class Metric(BaseTable):
         """
         List of readset ids associated with the metric
         """
-        return list({r.id for r in self.readsets if not r.deprecated or not r.deleted})
+        return list({r.id for r in self.readsets if not r.deprecated and not r.deleted})
 
     @property
     def sample_ids(self) -> list[int]:
         """
         List of sample ids associated with the metric through readsets
         """
-        return list({r.sample.id for r in self.readsets if r.sample and (not r.sample.deprecated or not r.sample.deleted)})
+        return list({r.sample.id for r in self.readsets if r.sample and (not r.sample.deprecated and not r.sample.deleted)})
 
     @property
     def specimen_ids(self) -> list[int]:
         """
         List of specimen ids associated with the metric through readsets and samples
         """
-        return list({r.sample.specimen.id for r in self.readsets if r.sample and r.sample.specimen and (not r.sample.specimen.deprecated or not r.sample.specimen.deleted)})
+        return list({r.sample.specimen.id for r in self.readsets if r.sample and r.sample.specimen and (not r.sample.specimen.deprecated and not r.sample.specimen.deleted)})
 
     @classmethod
     def get_or_create(
@@ -1058,6 +1243,7 @@ class Metric(BaseTable):
             return metric, None
 
         # Combine checks into a single query
+        assert job is not None, "job must be provided when dont_merge=False"
         stmt = (
             select(cls)
             .distinct()
@@ -1131,102 +1317,23 @@ class File(BaseTable):
     @property
     def readset_ids(self) -> list[int]:
         """
-        List of readset ids associated with the metric
+        List of readset ids associated with the file
         """
-        return list({r.id for r in self.readsets if not r.deprecated or not r.deleted})
+        return list({r.id for r in self.readsets if not r.deprecated and not r.deleted})
 
     @property
     def sample_ids(self) -> list[int]:
         """
         List of sample ids associated with the metric through readsets
         """
-        return list({r.sample.id for r in self.readsets if r.sample and (not r.sample.deprecated or not r.sample.deleted)})
+        return list({r.sample.id for r in self.readsets if r.sample and (not r.sample.deprecated and not r.sample.deleted)})
 
     @property
     def specimen_ids(self) -> list[int]:
         """
         List of specimen ids associated with the metric through readsets and samples
         """
-        return list({r.sample.specimen.id for r in self.readsets if r.sample and r.sample.specimen and (not r.sample.specimen.deprecated or not r.sample.specimen.deleted)})
-
-    @classmethod
-    def get_or_create(
-        cls,
-        name,
-        readsets,
-        jobs,
-        type=None,
-        md5sum=None,
-        deliverable=False,
-        extra_metadata=None,
-        session=None,
-        deprecated=False,
-        deleted=False
-        ):
-        """
-        Retrieve or create a file based on the provided attributes.
-
-        This method checks if a file with the given name, type, and md5sum already exists for the specified readset and job.
-        If such a file exists, it links the readset and job to the existing file.
-        If a file with the same name but different md5sum exists, it deprecates the old file and adds a warning.
-        If no matching file is found, it creates a new file.
-
-        Args:
-            name (str): The name of the file.
-            readsets (list[Readset]): A list of readsets associated with the file.
-            jobs (list[Job]): A list of jobs associated with the file.
-            type (str, optional): The type of the file. Defaults to None.
-            md5sum (str, optional): The MD5 checksum of the file. Defaults to None.
-            deliverable (bool, optional): Indicates if the file is deliverable. Defaults to False.
-            extra_metadata (dict, optional): Additional metadata for the file. Defaults to None.
-            session (Session, optional): The database session to use. Defaults to None.
-
-        Returns:
-            tuple: A tuple containing the file instance and a warning message (if any).
-        """
-        if not session:
-            session = database.get_session()
-
-        # Assuming readsets and jobs each contain a single unique item
-        readset = readsets[0]
-        job = jobs[0]
-
-        # Combine checks into a single query
-        stmt = (
-            select(cls)
-            .distinct()
-            .join(cls.readsets)
-            .join(cls.jobs)
-            .where(
-                cls.name == name,
-                cls.deprecated.is_(deprecated),
-                cls.deleted.is_(deleted),
-                Job.id.in_([job.id])
-            )
-        )
-        files = session.execute(stmt).scalars().all()
-        warning = None
-        file = None
-        for f in files:
-            if f.md5sum == md5sum:
-                file = f
-                break
-            if f.md5sum != md5sum:
-                f.deprecated = True
-                warning = f"Warning: File '{name}' already exists for readset '{readset.id}' and job '{job.id}' with a different MD5 checksum (old: '{f.md5sum}', new: '{md5sum}). Deprecating the old file."
-        if file:
-            # File with the same name and md5sum exists, link to readset and job
-            if readset not in file.readsets:
-                file.readsets.append(readset)
-            if job not in file.jobs:
-                file.jobs.append(job)
-        else:
-            # Create a new file
-            file = cls(name=name, type=type, md5sum=md5sum, deliverable=deliverable, extra_metadata=extra_metadata, readsets=readsets, jobs=jobs)
-            session.add(file)
-            session.flush()
-
-        return file, warning
+        return list({r.sample.specimen.id for r in self.readsets if r.sample and r.sample.specimen and (not r.sample.specimen.deprecated and not r.sample.specimen.deleted)})
 
 
 class Location(BaseTable):
@@ -1255,6 +1362,18 @@ class Location(BaseTable):
 
     file: Mapped[File] = relationship(back_populates="locations")
 
+    @property
+    def readset_ids(self) -> list[int]:
+        return self.file.readset_ids if self.file else []
+
+    @property
+    def sample_ids(self) -> list[int]:
+        return self.file.sample_ids if self.file else []
+
+    @property
+    def specimen_ids(self) -> list[int]:
+        return self.file.specimen_ids if self.file else []
+
     @classmethod
     def from_uri(cls, uri, file, endpoint=None, session=None, deprecated=False, deleted=False):
         """
@@ -1264,6 +1383,7 @@ class Location(BaseTable):
             session = database.get_session()
 
         warning = None
+        # uri is unique: match regardless of deleted/deprecated, callers restore the flags
         stmt = (
             select(cls)
             .where(
@@ -1275,7 +1395,7 @@ class Location(BaseTable):
         if not location:
             # Create new location
             if endpoint is None:
-                endpoint = uri.split(':///')[0]
+                endpoint = uri.split('://', 1)[0]
             location = cls(uri=uri, file=file, endpoint=endpoint)
             session.add(location)
             session.flush()

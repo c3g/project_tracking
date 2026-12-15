@@ -16,7 +16,11 @@ build/
 *.egg-info/
 .pdm*
 pdm*
+.vscode/
 
 .DS_Store
 
 tests/data/real_data
+
+# Claude Code local settings and worktrees
+.claude/
